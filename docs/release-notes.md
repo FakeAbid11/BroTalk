@@ -1,3 +1,11 @@
+BroTalk v0.1.1 fixes video setup and presentation in Windows–Android calls. Update both devices before trying another call.
+
+- Attach the answering device's microphone and camera to the media channels negotiated with the caller.
+- Keep the remote camera in the main Windows video area until the other person actually starts screen sharing.
+- Select Android's remote camera and screen from the negotiated media channels, and reject screen sharing while those channels are still being set up.
+
+Automated checks cover media negotiation and screen selection. The fix still needs a call on the owner's physical devices to confirm the reported black video is resolved.
+
 BroTalk brings invitation-only accounts, friends, private text conversations, voice/video calling, and screen sharing to Windows and Android.
 
 - Windows: React, Rust, Tauri, and WebView2. Install the `-setup.exe` file.

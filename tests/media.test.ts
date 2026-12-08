@@ -1,11 +1,12 @@
 import { after, mock, test } from "node:test";
 import assert from "node:assert/strict";
-import { CallMedia } from "../apps/windows/src/media.ts";
+import { CallMedia, type MediaState } from "../apps/windows/src/media.ts";
 import type { Call } from "../packages/contracts/index.ts";
 
 class TestStream {
   constructor(private tracks: MediaStreamTrack[] = []) {}
   getTracks() { return [...this.tracks]; }
+  getTrackById(id: string) { return this.tracks.find((track) => track.id === id); }
   getAudioTracks() { return this.tracks.filter((track) => track.kind === "audio"); }
   getVideoTracks() { return this.tracks.filter((track) => track.kind === "video"); }
   addTrack(track: MediaStreamTrack) { this.tracks.push(track); }
@@ -97,4 +98,110 @@ test("a failed screen-share announcement releases both screen and audio capture"
   assert.equal(video.readyState, "ended");
   assert.equal(audio.readyState, "ended");
   media.stop();
+});
+
+test("both call roles use negotiated senders and keep idle screen receivers out of the main video", async (t) => {
+  class Peer {
+    transceivers: RTCRtpTransceiver[] = [];
+    precreatedAtOffer = -1;
+    remoteDescription?: RTCSessionDescriptionInit;
+    ontrack?: (event: RTCTrackEvent) => void;
+    addTransceiver(value: string | MediaStreamTrack) {
+      const transceiver = {
+        mid: null,
+        direction: "sendrecv",
+        receiver: { track: track(typeof value === "string" ? value : value.kind) },
+        sender: {
+          track: typeof value === "string" ? null : value,
+          async replaceTrack(next: MediaStreamTrack | null) { this.track = next; },
+          setStreams() {},
+        },
+      } as unknown as RTCRtpTransceiver;
+      this.transceivers.push(transceiver);
+      return transceiver;
+    }
+    getTransceivers() { return this.transceivers; }
+    receiveVideo() {
+      for (const index of [1, 2]) {
+        const transceiver = this.transceivers[index];
+        this.ontrack!({ track: transceiver.receiver.track, transceiver } as RTCTrackEvent);
+      }
+    }
+    async setRemoteDescription(description: RTCSessionDescriptionInit) {
+      this.precreatedAtOffer = this.transceivers.length;
+      // An incoming offer creates new slots; unassociated addTransceiver slots
+      // are not reused. Fire ontrack before the promise resolves, like WebRTC.
+      for (const kind of ["audio", "video", "video", "audio"])
+        this.addTransceiver(kind).direction = "recvonly";
+      this.remoteDescription = description;
+      this.receiveVideo();
+    }
+    async createOffer() { return { type: "offer", sdp: "test-offer" }; }
+    async createAnswer() { return { type: "answer", sdp: "test-answer" }; }
+    async setLocalDescription() {}
+    close() {}
+  }
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "RTCPeerConnection");
+  let peer!: Peer;
+  Object.defineProperty(globalThis, "RTCPeerConnection", {
+    configurable: true,
+    value: class extends Peer { constructor() { super(); peer = this; } },
+  });
+  t.after(() => {
+    if (descriptor) Object.defineProperty(globalThis, "RTCPeerConnection", descriptor);
+    else Reflect.deleteProperty(globalThis, "RTCPeerConnection");
+  });
+  let microphone: MediaStreamTrack, localCamera: MediaStreamTrack;
+  t.mock.method(devices, "getUserMedia", async (constraints?: MediaStreamConstraints) =>
+    stream(constraints?.video ? localCamera : microphone));
+  let answerSent = () => {};
+  t.mock.method(globalThis, "fetch", async (_url: string | URL | Request, init?: RequestInit) => {
+    const request = JSON.parse(init!.body as string);
+    if (request.action === "signals")
+      return Response.json([{ id: 1, payload: { type: "offer", sdp: "test-offer" } }]);
+    if (request.action === "signal" && request.body.payload.type === "answer") answerSent();
+    return Response.json(null);
+  });
+
+  for (const me of [call.caller, call.callee]) {
+    microphone = track("audio");
+    localCamera = track("video");
+    let state!: MediaState;
+    const videoCall = { ...call, kind: "video" as const };
+    const media = new CallMedia(videoCall, me, (next) => { state = next; });
+    const answered = new Promise<void>((resolve) => { answerSent = resolve; });
+    try {
+      await media.start();
+      if (me === call.callee) {
+        let timeout!: ReturnType<typeof setTimeout>;
+        try {
+          await Promise.race([answered, new Promise((_, reject) => {
+            timeout = setTimeout(() => reject(new Error("The answer was not sent")), 2000);
+          })]);
+        } finally { clearTimeout(timeout); }
+        assert.equal(peer.precreatedAtOffer, 0, "answerer must adopt offered slots");
+      } else peer.receiveVideo();
+      assert.equal(peer.transceivers.length, 4);
+      assert.equal(peer.transceivers[0].sender.track, microphone);
+      assert.equal(peer.transceivers[1].sender.track, localCamera);
+      assert.ok(peer.transceivers.every((item) => item.direction === "sendrecv"));
+      const camera = peer.transceivers[1].receiver.track;
+      const screen = peer.transceivers[2].receiver.track;
+      assert.deepEqual(state.remote.getVideoTracks(), [camera]);
+      assert.deepEqual(state.screen.getVideoTracks(), [screen]);
+      assert.equal(state.receivingScreen, false, "reserved receiver must not shrink the camera");
+
+      const localFlag = me === call.caller ? "caller_sharing" : "callee_sharing";
+      const remoteFlag = me === call.caller ? "callee_sharing" : "caller_sharing";
+      await media.update({ ...call, [localFlag]: true });
+      assert.equal(state.receivingScreen, false, "local sharing must not select the remote screen");
+      await media.update({ ...call, [remoteFlag]: true });
+      assert.equal(state.receivingScreen, true);
+      await media.update({ ...call, [remoteFlag]: false });
+      assert.equal(state.receivingScreen, false, "stopping restores the camera even if the receiver remains");
+      assert.deepEqual(state.remote.getVideoTracks(), [camera]);
+    } finally {
+      media.stop();
+    }
+  }
 });

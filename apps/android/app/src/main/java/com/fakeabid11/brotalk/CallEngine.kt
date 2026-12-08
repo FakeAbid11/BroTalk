@@ -109,14 +109,19 @@ class CallEngine(private val context: Context, val id: String, private val calle
                 override fun onDataChannel(channel: DataChannel?) {}
                 override fun onRenegotiationNeeded() {}
                 override fun onAddTrack(receiver: RtpReceiver?, streams: Array<out MediaStream>?) {}
-                override fun onTrack(transceiver: RtpTransceiver?) { scope.launch { val track=transceiver?.receiver?.track(); if(track is VideoTrack) { if(transceiver.mid=="2") remoteScreen=track else remoteCamera=track; renderVersion++ } } }
+                // Read receivers from the negotiated slots after setRemoteDescription completes.
+                override fun onTrack(transceiver: RtpTransceiver?) {}
             }) ?: throw IllegalStateException("Could not create media connection")
             audioSource=factory!!.createAudioSource(MediaConstraints())
             audio=factory!!.createAudioTrack("microphone",audioSource)
-            transceivers += pc!!.addTransceiver(audio, RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_RECV,listOf("local")))
-            transceivers += pc!!.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO,RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_RECV,listOf("local")))
-            transceivers += pc!!.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO,RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_RECV,listOf("screen")))
-            transceivers += pc!!.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO,RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_RECV,listOf("screen-audio")))
+            // Only the offerer creates media sections. An answer must use the sections
+            // created by the remote offer, otherwise local tracks remain unnegotiated.
+            if(caller) {
+                transceivers += pc!!.addTransceiver(audio, RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_RECV,listOf("local")))
+                transceivers += pc!!.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO,RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_RECV,listOf("local")))
+                transceivers += pc!!.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO,RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_RECV,listOf("screen")))
+                transceivers += pc!!.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO,RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_RECV,listOf("screen-audio")))
+            }
             if(videoCall) enableCamera(true)
             if(caller) { val offer=createSdp(true); setSdp(offer,false); signal(obj("type" to "offer","sdp" to offer.description)) }
             signalJob=scope.launch {
@@ -126,8 +131,8 @@ class CallEngine(private val context: Context, val id: String, private val calle
                         for(s in signals.objects()) {
                             val p=s.getJSONObject("payload")
                             when(p.text("type")) {
-                                "offer" -> if(!caller) { setSdp(SessionDescription(SessionDescription.Type.OFFER,p.text("sdp")),true); val answer=createSdp(false);setSdp(answer,false);signal(obj("type" to "answer","sdp" to answer.description)) }
-                                "answer" -> if(pc?.signalingState()==PeerConnection.SignalingState.HAVE_LOCAL_OFFER) setSdp(SessionDescription(SessionDescription.Type.ANSWER,p.text("sdp")),true)
+                                "offer" -> if(!caller) { setSdp(SessionDescription(SessionDescription.Type.OFFER,p.text("sdp")),true);bindAnswerMedia();refreshRemoteVideo();val answer=createSdp(false);setSdp(answer,false);signal(obj("type" to "answer","sdp" to answer.description)) }
+                                "answer" -> if(pc?.signalingState()==PeerConnection.SignalingState.HAVE_LOCAL_OFFER) {setSdp(SessionDescription(SessionDescription.Type.ANSWER,p.text("sdp")),true);refreshRemoteVideo()}
                                 "ice" -> { val c=p.getJSONObject("candidate"); val candidate=IceCandidate(c.text("sdpMid"),c.optInt("sdpMLineIndex"),c.text("candidate"));if(pc?.remoteDescription!=null) pc?.addIceCandidate(candidate) else candidates+=candidate }
                             }
                             if(pc?.remoteDescription!=null) { candidates.forEach { pc?.addIceCandidate(it) };candidates.clear() }
@@ -151,6 +156,29 @@ class CallEngine(private val context: Context, val id: String, private val calle
     private suspend fun setSdp(s: SessionDescription, remote: Boolean): Unit = suspendCancellableCoroutine { c ->
         val observer=object:SdpObserver {override fun onCreateSuccess(s:SessionDescription?){};override fun onCreateFailure(e:String?){};override fun onSetSuccess(){if(c.isActive)c.resume(Unit)};override fun onSetFailure(e:String?){if(c.isActive)c.resumeWithException(IllegalStateException(e))} }
         if(remote) pc!!.setRemoteDescription(observer,s) else pc!!.setLocalDescription(observer,s)
+    }
+    private fun bindAnswerMedia() {
+        // getTransceivers invalidates earlier wrappers, so retain this negotiated list
+        // for subsequent camera and screen changes instead of querying it repeatedly.
+        val negotiated=pc!!.transceivers
+        val slots=CallPolicy.negotiatedMediaIndices(negotiated.map { it.mid }).map { negotiated[it] }
+        val kinds=listOf(MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO,MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO,MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO,MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO)
+        slots.forEachIndexed { index, transceiver ->
+            check(transceiver.mediaType==kinds[index]) {"Unexpected call media type"}
+            check(transceiver.setDirection(RtpTransceiver.RtpTransceiverDirection.SEND_RECV)) {"Could not enable bidirectional media"}
+        }
+        transceivers.clear();transceivers.addAll(slots)
+        check(transceivers[0].sender.setTrack(audio,false)) {"Could not attach microphone"}
+        check(transceivers[1].sender.setTrack(cameraTrack,false)) {"Could not attach camera"}
+        transceivers[0].sender.setStreams(listOf("local"))
+        transceivers[1].sender.setStreams(listOf("local"))
+        transceivers[2].sender.setStreams(listOf("screen"))
+        transceivers[3].sender.setStreams(listOf("screen-audio"))
+    }
+    private fun refreshRemoteVideo() {
+        remoteCamera=transceivers.getOrNull(1)?.receiver?.track() as? VideoTrack
+        remoteScreen=transceivers.getOrNull(2)?.receiver?.track() as? VideoTrack
+        renderVersion++
     }
     private suspend fun fallback() {
         if(switching || stopped)return
@@ -212,8 +240,10 @@ class CallEngine(private val context: Context, val id: String, private val calle
             }
             Api.call("call_media",obj("id" to id,"sharing" to true));return
         }
+        check(!stopped && !switching && transceivers.size==4) {"Wait for the call to connect before sharing your screen."}
         ContextCompat.startForegroundService(context,Intent(context,CallService::class.java).putExtra("projection",true))
         delay(250)
+        check(!stopped && !switching && pc!=null && transceivers.size==4) {"Call connection changed. Start screen sharing again."}
         screenCapturer=ScreenCapturerAndroid(data,object: MediaProjection.Callback(){override fun onStop(){launch { stopShare() }}})
         screenHelper=SurfaceTextureHelper.create("BroTalkScreen",egl!!.eglBaseContext)
         screenSource=factory!!.createVideoSource(true)
@@ -238,7 +268,7 @@ class CallEngine(private val context: Context, val id: String, private val calle
         val r=room
         if(r!=null) {
             r.initVideoRenderer(renderer)
-            val track=if(local) r.localParticipant.getTrackPublication(Track.Source.CAMERA)?.track as? io.livekit.android.room.track.VideoTrack else lkScreen ?: lkCamera
+            val track=if(local) r.localParticipant.getTrackPublication(Track.Source.CAMERA)?.track as? io.livekit.android.room.track.VideoTrack else if(remoteSharing) lkScreen ?: lkCamera else lkCamera
             track?.addRenderer(renderer)
             return { runCatching { track?.removeRenderer(renderer) }; renderer.release() }
         }

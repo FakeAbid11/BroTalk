@@ -696,7 +696,7 @@ main {
   height: 100%;
   object-fit: contain;
 }
-.video-stage.has-screen > video:first-child {
+.video-stage.has-screen > .remote-video {
   position: absolute;
   bottom: 12px;
   left: 12px;

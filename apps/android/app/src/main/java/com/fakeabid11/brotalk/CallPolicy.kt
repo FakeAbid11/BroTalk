@@ -3,6 +3,12 @@ package com.fakeabid11.brotalk
 import java.time.Instant
 
 object CallPolicy {
+    fun negotiatedMediaIndices(mids: List<String?>): List<Int> = (0..3).map { slot ->
+        val matches=mids.indices.filter { mids[it]==slot.toString() }
+        require(matches.size==1) { "Missing or ambiguous negotiated media section $slot" }
+        matches.single()
+    }
+
     fun captureDimensions(sourceWidth: Int, sourceHeight: Int, shortSide: Int): Pair<Int, Int> {
         require(sourceWidth > 0 && sourceHeight > 0 && shortSide >= 0)
         val scale = if (shortSide == 0) 1.0 else minOf(1.0, shortSide.toDouble() / minOf(sourceWidth, sourceHeight))

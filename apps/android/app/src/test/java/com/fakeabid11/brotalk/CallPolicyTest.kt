@@ -5,6 +5,15 @@ import org.junit.Test
 import java.time.Instant
 
 class CallPolicyTest {
+    @Test fun negotiatedSectionsKeepCameraAndScreenSeparateFromUnassociatedSenders() {
+        assertEquals(listOf(2,4,0,3),CallPolicy.negotiatedMediaIndices(listOf("2",null,"0","3","1")))
+    }
+    @Test fun incompleteOrAmbiguousOffersCannotBindTheWrongCamera() {
+        for(mids in listOf(listOf("0","1",null,"3"),listOf("0","1","1","2","3"))) {
+            assertThrows(IllegalArgumentException::class.java) { CallPolicy.negotiatedMediaIndices(mids) }
+        }
+    }
+
     @Test fun screenQualityPreservesOrientationWithoutUpscaling() {
         assertEquals(Pair(720,1600),CallPolicy.captureDimensions(1080,2400,720))
         assertEquals(Pair(1600,720),CallPolicy.captureDimensions(2400,1080,720))

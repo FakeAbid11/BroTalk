@@ -387,16 +387,16 @@ function CallView({
         <span>{name}</span>
       </div>
       <div
-        className={`video-stage ${media?.screen.getVideoTracks().length ? "has-screen" : ""}`}
+        className={`video-stage ${media?.receivingScreen ? "has-screen" : ""}`}
       >
-        <VideoPane stream={media?.remote} />
+        <VideoPane stream={media?.remote} className="remote-video" />
         {!media?.remote.getVideoTracks().length && (
           <div className="voice-avatar">
             <Avatar name={name} />
             <strong>{name}</strong>
           </div>
         )}
-        {!!media?.screen.getVideoTracks().length && (
+        {media?.receivingScreen && (
           <VideoPane stream={media.screen} muted className="screen-video" />
         )}
         {media?.camera && (
