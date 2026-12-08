@@ -69,7 +69,7 @@ if (secrets.some((s) => !s.value))
 await management("secrets", "POST", secrets);
 const deployed = spawnSync(
   "supabase",
-  ["functions", "deploy", "api", `--remote=${ref}`, "--use-api", "--no-verify-jwt"],
+  ["functions", "deploy", "api", `--remote=${ref}`, "--use-api", "--no-verify-jwt", "--yes"],
   { stdio: "pipe", encoding: "utf8", shell: process.platform === "win32" },
 );
 if (deployed.status !== 0) {

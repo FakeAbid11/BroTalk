@@ -1,7 +1,7 @@
 name: Verify and build
 on:
   push:
-    branches: [feat/brotalk-v1, "fix/**", main]
+    branches: [feat/brotalk-v1, "fix/**", "codex/**", main]
   workflow_dispatch:
 permissions:
   contents: read
