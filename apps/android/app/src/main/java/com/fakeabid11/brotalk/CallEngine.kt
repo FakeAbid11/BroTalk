@@ -53,6 +53,7 @@ class CallEngine(private val context: Context, val id: String, private val calle
     private var remoteCamera: VideoTrack? = null
     private var remoteScreen: VideoTrack? = null
     private var room: Room? = null
+    private val fallbackMicrophones = mutableSetOf<io.livekit.android.room.track.LocalAudioTrack>()
     private var lkCamera: io.livekit.android.room.track.VideoTrack? = null
     private var lkScreen: io.livekit.android.room.track.VideoTrack? = null
     private val transceivers = mutableListOf<RtpTransceiver>()
@@ -65,7 +66,14 @@ class CallEngine(private val context: Context, val id: String, private val calle
     private var signalJob: Job? = null
     private var fallbackJob: Job? = null
     var status by mutableStateOf("Connecting directly…"); private set
-    var muted by mutableStateOf(false); private set
+    internal var microphoneState by mutableStateOf(MicrophoneState.Unmuting); private set
+    val muted: Boolean get() = microphoneState == MicrophoneState.Muted
+    private var microphoneOpen = false
+    private val microphone = MicrophoneController(scope,
+        onState = { microphoneState = it },
+        onError = { error = it },
+        onUnsafe = { endForUnsafeMicrophone() },
+    )
     var camera by mutableStateOf(videoCall); private set
     var sharing by mutableStateOf(false); private set
     var remoteSharing by mutableStateOf(false); private set
@@ -88,6 +96,7 @@ class CallEngine(private val context: Context, val id: String, private val calle
             LiveKit.init(context)
             egl=EglBase.create()
             adm=JavaAudioDeviceModule.builder(context).setAudioBufferCallback(directAudio).createAudioDeviceModule()
+            adm!!.setMicrophoneMute(true)
             factory=PeerConnectionFactory.builder().setAudioDeviceModule(adm)
                 .setVideoEncoderFactory(DefaultVideoEncoderFactory(egl!!.eglBaseContext,true,true))
                 .setVideoDecoderFactory(DefaultVideoDecoderFactory(egl!!.eglBaseContext)).createPeerConnectionFactory()
@@ -116,6 +125,8 @@ class CallEngine(private val context: Context, val id: String, private val calle
             }) ?: throw IllegalStateException("Could not create media connection")
             audioSource=factory!!.createAudioSource(MediaConstraints())
             audio=factory!!.createAudioTrack("microphone",audioSource)
+            microphone.replace(directMicrophone(adm!!, audio!!))
+            if(stopped)return@launch
             // Only the offerer creates media sections. An answer must use the sections
             // created by the remote offer, otherwise local tracks remain unnegotiated.
             if(caller) {
@@ -185,25 +196,34 @@ class CallEngine(private val context: Context, val id: String, private val calle
     private suspend fun fallback() {
         if(switching || stopped)return
         switching=true;status="Connecting through fallback…";signalJob?.cancel();fallbackJob?.cancel()
+        microphone.replace(null)
+        if(stopped)return
         if(sharing){runCatching{Api.call("call_media",obj("id" to id,"sharing" to false))};error="Screen sharing stopped while switching connections. Start sharing again."}
         releaseDirect();transport="livekit";renderVersion++
         try {
             val credentials=Api.call("call_token",obj("id" to id)) as JSONObject
+            if(stopped)return
             val r=LiveKit.create(context,RoomOptions(adaptiveStream=true,dynacast=true));room=r
+            r.setMicrophoneMute(true)
             scope.launch { r.events.collect { event ->
+                if(stopped || room!==r)return@collect
                 when(event) {
                     is RoomEvent.TrackSubscribed -> { if(event.track is io.livekit.android.room.track.VideoTrack) { if(event.publication.source==Track.Source.SCREEN_SHARE) lkScreen=event.track as io.livekit.android.room.track.VideoTrack else lkCamera=event.track as io.livekit.android.room.track.VideoTrack;renderVersion++ } }
                     is RoomEvent.TrackUnsubscribed -> { if(event.track==lkScreen)lkScreen=null;if(event.track==lkCamera)lkCamera=null;renderVersion++ }
-                    is RoomEvent.Reconnecting -> status="Reconnecting fallback…"
-                    is RoomEvent.Reconnected -> status="Connected through fallback"
+                    is RoomEvent.Reconnecting -> { microphone.replace(null);status="Reconnecting fallback…" }
+                    is RoomEvent.Reconnected -> { microphone.replace(fallbackMicrophone(r));status="Connected through fallback" }
+                    is RoomEvent.TrackPublished -> if(event.participant===r.localParticipant && event.publication.source==Track.Source.MICROPHONE) { applyScreenAudio();microphone.refresh(fromTrackEvent=true) }
+                    is RoomEvent.TrackUnmuted -> if(event.participant===r.localParticipant && event.publication.source==Track.Source.MICROPHONE) microphone.refresh(fromTrackEvent=true)
                     is RoomEvent.Disconnected -> if(!stopped) { status="Disconnected"; hangup() }
                     else -> Unit
                 }
             } }
             r.connect(credentials.text("url"),credentials.text("token"))
             if(stopped){r.disconnect();return}
-            r.localParticipant.setMicrophoneEnabled(!muted)
+            microphone.replace(fallbackMicrophone(r))
+            if(stopped)return
             r.localParticipant.setCameraEnabled(camera)
+            if(stopped || room!==r)return
             status="Connected through fallback";renderVersion++
         } finally {switching=false}
     }
@@ -226,7 +246,59 @@ class CallEngine(private val context: Context, val id: String, private val calle
         cameraTrack?.setEnabled(enabled);camera=enabled;renderVersion++
     }
     fun flipCamera(){if(stopped)return;cameraCapturer?.switchCamera(null); (room?.localParticipant?.getTrackPublication(Track.Source.CAMERA)?.track as? io.livekit.android.room.track.LocalVideoTrack)?.switchCamera()}
-    fun toggleMute(){if(stopped)return;muted=!muted;audio?.setEnabled(!muted);room?.let { launch { it.localParticipant.setMicrophoneEnabled(!muted) } }}
+    fun toggleMute(){if(stopped)return;error="";microphone.toggle()}
+
+    private fun directMicrophone(module: JavaAudioDeviceModule, track: AudioTrack) = GatedMicrophoneEndpoint(
+        current = { !stopped && adm===module && audio===track },
+        captureMuted = module::setMicrophoneMute,
+        mixerEnabled = { microphoneOpen=it;applyScreenAudio() },
+        silenceTracks = { track.setEnabled(false) && !track.enabled() },
+        enableTrack = { track.setEnabled(true) && track.enabled() },
+        trackIsLive = { track.enabled() },
+    )
+
+    private fun fallbackMicrophone(r: Room) = GatedMicrophoneEndpoint(
+        current = { !stopped && room===r },
+        captureMuted = r::setMicrophoneMute,
+        mixerEnabled = { microphoneOpen=it;applyScreenAudio() },
+        silenceTracks = {
+            val publication=r.localParticipant.getTrackPublication(Track.Source.MICROPHONE)
+            fallbackMicrophones.forEach { it.enabled=false }
+            publication?.muted=true
+            fallbackMicrophones.none { it.enabled } && publication?.track?.enabled != true
+        },
+        enableTrack = {
+            val enabled=r.localParticipant.setMicrophoneEnabled(true)
+            if(stopped || room!==r) false else {
+                val publication=r.localParticipant.getTrackPublication(Track.Source.MICROPHONE)
+                (publication?.track as? io.livekit.android.room.track.LocalAudioTrack)?.let { fallbackMicrophones += it }
+                enabled
+            }
+        },
+        trackIsLive = {
+            val publication=r.localParticipant.getTrackPublication(Track.Source.MICROPHONE)
+            publication!=null && !publication.muted && publication.track?.enabled==true
+        },
+    )
+
+    private fun applyScreenAudio() {
+        // The SDK mixes device audio after microphone zeroing. Detach the mixer until
+        // unmute has completed so delayed publication cannot send shared audio either.
+        val callback=screenAudio.takeIf { microphoneOpen }
+        directAudio.bufferCallback=callback
+        (room?.localParticipant?.getTrackPublication(Track.Source.MICROPHONE)?.track as? io.livekit.android.room.track.LocalAudioTrack)?.let { fallbackMicrophones += it }
+        // Reconnect temporarily removes publications. Retained tracks still give
+        // access to the room's shared callback dispatcher during that interval.
+        fallbackMicrophones.forEach { it.setAudioBufferCallback(callback) }
+    }
+
+    private fun endForUnsafeMicrophone() {
+        error="Could not mute safely, so the call was ended."
+        stop()
+        // stop() cancels the media scope. Server cleanup must not depend on that scope
+        // or delay release of the actual microphone.
+        CoroutineScope(Dispatchers.IO).launch { withTimeoutOrNull(8_000) { runCatching { Api.call("call_end",obj("id" to id)) } } }
+    }
     @Suppress("DEPRECATION") fun toggleSpeaker(){if(stopped)return;speaker=!speaker;manager.isSpeakerphoneOn=speaker}
     suspend fun share(data: Intent, width: Int, fps: Int, deviceAudio: Boolean = false) {
         if(stopped)return
@@ -242,8 +314,7 @@ class CallEngine(private val context: Context, val id: String, private val calle
             if(deviceAudio&&Build.VERSION.SDK_INT>=29){
                 val track=r.localParticipant.getTrackPublication(Track.Source.SCREEN_SHARE)?.track
                 screenAudio=ScreenAudioCapturer.createFromScreenShareTrack(track)?.apply{gain=0.7f}
-                val microphone=r.localParticipant.getTrackPublication(Track.Source.MICROPHONE)?.track as? io.livekit.android.room.track.LocalAudioTrack
-                microphone?.setAudioBufferCallback(screenAudio);sharingAudio=screenAudio!=null&&microphone!=null
+                applyScreenAudio();sharingAudio=screenAudio!=null
             }
             Api.call("call_media",obj("id" to id,"sharing" to true));return
         }
@@ -258,7 +329,7 @@ class CallEngine(private val context: Context, val id: String, private val calle
         screenCapturer!!.startCapture(dimensions.first,dimensions.second,fps)
         if(deviceAudio&&Build.VERSION.SDK_INT>=29){
             screenAudio=ScreenAudioCapturer(screenCapturer!!.mediaProjection?:throw IllegalStateException("Screen capture stopped")).apply{gain=0.7f}
-            directAudio.bufferCallback=screenAudio;sharingAudio=true
+            applyScreenAudio();sharingAudio=true
         }
         screenTrack=factory!!.createVideoTrack("screen",screenSource)
         transceivers[2].sender.setTrack(screenTrack,false);sharing=true;Api.call("call_media",obj("id" to id,"sharing" to true))
@@ -293,24 +364,33 @@ class CallEngine(private val context: Context, val id: String, private val calle
     fun hangup(onEnded: () -> Unit = {}){scope.launch {withContext(NonCancellable){stop();runCatching {Api.call("call_end",obj("id" to id))};onEnded()}}}
     private fun stopScreenAudio(){
         directAudio.bufferCallback=null
-        (room?.localParticipant?.getTrackPublication(Track.Source.MICROPHONE)?.track as? io.livekit.android.room.track.LocalAudioTrack)?.setAudioBufferCallback(null)
+        fallbackMicrophones.forEach { it.setAudioBufferCallback(null) }
         if(Build.VERSION.SDK_INT>=29)runCatching{screenAudio?.releaseAudioResources()}
         screenAudio=null;sharingAudio=false
     }
     private fun releaseDirect(){
-        stopScreenAudio()
-        pc?.close();pc?.dispose();pc=null;transceivers.clear();remoteCamera=null;remoteScreen=null
+        // Close the sender before optional capture/resource cleanup can fail.
+        runCatching { pc?.close() };runCatching { pc?.dispose() };pc=null;transceivers.clear();remoteCamera=null;remoteScreen=null
+        runCatching { stopScreenAudio() }
+        runCatching { audio?.dispose() };audio=null
+        runCatching { audioSource?.dispose() };audioSource=null
         runCatching { cameraCapturer?.stopCapture() };cameraCapturer?.dispose();cameraCapturer=null
         runCatching { screenCapturer?.stopCapture() };screenCapturer?.dispose();screenCapturer=null
-        cameraTrack?.dispose();cameraTrack=null;screenTrack?.dispose();screenTrack=null;audio?.dispose();audio=null
-        cameraSource?.dispose();cameraSource=null;screenSource?.dispose();screenSource=null;audioSource?.dispose();audioSource=null
+        cameraTrack?.dispose();cameraTrack=null;screenTrack?.dispose();screenTrack=null
+        cameraSource?.dispose();cameraSource=null;screenSource?.dispose();screenSource=null
         cameraHelper?.dispose();cameraHelper=null;screenHelper?.dispose();screenHelper=null
         factory?.dispose();factory=null;adm?.release();adm=null
         sharing=false
     }
     fun stop(){
-        if(stopped)return;stopped=true;scope.cancel();releaseDirect();room?.disconnect();room?.release();room=null
-        egl?.release();egl=null;manager.mode=AudioManager.MODE_NORMAL
+        if(stopped)return
+        stopped=true;microphone.close();microphoneOpen=false;scope.cancel()
+        runCatching { adm?.setMicrophoneMute(true) };runCatching { room?.setMicrophoneMute(true) }
+        runCatching { room?.disconnect() }
+        runCatching { releaseDirect() }
+        runCatching { room?.release() };room=null;fallbackMicrophones.clear()
+        runCatching { egl?.release() };egl=null
+        runCatching { manager.mode=AudioManager.MODE_NORMAL }
         context.stopService(Intent(context,CallService::class.java));if(current===this)current=null
     }
 }

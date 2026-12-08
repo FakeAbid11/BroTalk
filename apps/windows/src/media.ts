@@ -1,5 +1,6 @@
 import type { Call, Signal } from "../../../packages/contracts";
 import { api } from "./api";
+import { MicrophoneController, type MicrophoneInput, type MicrophoneState } from "./microphone";
 
 export type MediaState = {
   local: MediaStream;
@@ -7,6 +8,7 @@ export type MediaState = {
   screen: MediaStream;
   status: string;
   muted: boolean;
+  microphone: MicrophoneState;
   camera: boolean;
   sharing: boolean;
   receivingScreen: boolean;
@@ -29,13 +31,24 @@ export class CallMedia {
   private fallbackTimer?: ReturnType<typeof setTimeout>;
   private switching = false;
   private onState: (state: MediaState) => void;
-  private muted = false;
+  private microphone: MicrophoneController;
+  private microphoneInput?: MicrophoneInput;
+  private microphoneRoom?: import("livekit-client").Room;
+  private microphonePublished?: { input: MicrophoneInput; room: import("livekit-client").Room };
+  private microphoneDeviceRevision = 0;
   private camera = false;
   private status = "Connecting directly…";
-  constructor(call: Call, me: string, onState: (s: MediaState) => void) {
+  constructor(call: Call, me: string, onState: (s: MediaState) => void,
+    private loadLiveKit = () => import("livekit-client")) {
     this.call = call;
     this.me = me;
     this.onState = onState;
+    this.microphone = new MicrophoneController(() => this.emit(), () => {
+      this.status = "Couldn’t mute safely, so the call was ended.";
+      this.emit();
+      this.stop();
+      void api("call_end", { id: this.call.id }).catch(() => {});
+    });
   }
   private emit() {
     if (!this.stopped)
@@ -44,7 +57,8 @@ export class CallMedia {
         remote: this.remote,
         screen: this.screen,
         status: this.status,
-        muted: this.muted,
+        muted: this.microphone.state.muted,
+        microphone: { ...this.microphone.state },
         camera: this.camera,
         sharing: !!this.capture,
         // Direct calls reserve a screen receiver before the peer starts sharing.
@@ -71,8 +85,15 @@ export class CallMedia {
         audio.getTracks().forEach((t) => t.stop());
         return;
       }
-      audio.getTracks().forEach((t) => this.local.addTrack(t));
+      const microphone = audio.getAudioTracks()[0];
+      audio.getTracks().filter((track) => track !== microphone).forEach((track) => track.stop());
+      if (!microphone) throw new Error("No microphone is available");
+      this.microphoneInput = this.microphone.add(microphone);
+      this.local.addTrack(microphone);
+      await this.microphone.serial(() => this.microphone.apply());
+      if (this.stopped) return;
       if (this.call.kind === "video") await this.enableCamera(true);
+      if (this.stopped) return;
       if (this.fallbackRequested()) {
         this.ready = true;
         await this.fallback();
@@ -157,8 +178,8 @@ export class CallMedia {
     } catch (e) {
       this.status = e instanceof Error ? e.message : "Media could not start";
       this.emit();
-      await api("call_end", { id: this.call.id }).catch(() => {});
       this.stop();
+      void api("call_end", { id: this.call.id }).catch(() => {});
     }
   }
   private async signal(payload: Record<string, unknown>) {
@@ -247,7 +268,7 @@ export class CallMedia {
     this.status = "Connecting through fallback…";
     this.emit();
     try {
-      const sdk = await import("livekit-client");
+      const sdk = await this.loadLiveKit();
       const credentials = await api<{ url: string; token: string }>(
         "call_token",
         { id: this.call.id },
@@ -275,8 +296,19 @@ export class CallMedia {
         this.emit();
       });
       room.on(sdk.RoomEvent.Reconnected, () => {
+        if (this.stopped || this.room !== room) return;
+        void this.microphone.refresh();
         this.status = "Connected through fallback";
         this.emit();
+      });
+      room.on(sdk.RoomEvent.LocalTrackPublished, (publication) => {
+        if (this.stopped || this.room !== room || publication.source !== sdk.Track.Source.Microphone) return;
+        const input = this.microphoneInput;
+        if (input && publication.track instanceof sdk.LocalAudioTrack &&
+          (input.publication === publication.track || input.track === publication.track.mediaStreamTrack)) {
+          this.microphone.setPublication(input, publication.track);
+          void this.microphone.refresh();
+        }
       });
       room.on(sdk.RoomEvent.Disconnected, () => {
         if (!this.stopped) {
@@ -290,29 +322,61 @@ export class CallMedia {
         await room.disconnect();
         return;
       }
-      for (const track of this.local.getTracks())
-        await room.localParticipant.publishTrack(track, {
-          source:
-            track.kind === "audio"
-              ? sdk.Track.Source.Microphone
-              : sdk.Track.Source.Camera,
-        });
+      this.microphoneRoom = room;
+      await this.microphone.serial(async () => {
+        if (this.stopped || this.room !== room) return;
+        if (this.microphoneInput) await this.publishMicrophone(room, sdk, this.microphoneInput);
+      });
+      if (this.stopped || this.room !== room) return;
+      for (const track of this.local.getVideoTracks()) {
+        if (this.stopped) return;
+        await room.localParticipant.publishTrack(track, { source: sdk.Track.Source.Camera });
+      }
+      if (this.stopped) return;
       if (this.capture) await this.publishScreen();
       this.status = "Connected through fallback";
       this.emit();
     } catch (e) {
       this.status = `Fallback unavailable: ${e instanceof Error ? e.message : "connection failed"}`;
       this.emit();
-      await api("call_end", { id: this.call.id }).catch(() => {});
       this.stop();
+      void api("call_end", { id: this.call.id }).catch(() => {});
     } finally {
       this.switching = false;
     }
   }
   toggleMute() {
-    this.muted = !this.muted;
-    this.local.getAudioTracks().forEach((t) => (t.enabled = !this.muted));
-    this.emit();
+    if (this.stopped) return Promise.resolve();
+    if (this.microphone.state.desiredMuted && this.ready &&
+      (!this.microphoneInput || this.microphoneInput.track.readyState === "ended")) {
+      return this.switchDevice("audioinput", "").then(() => this.microphone.setMuted(false));
+    }
+    return this.microphone.setMuted(!this.microphone.state.desiredMuted);
+  }
+  private async publishMicrophone(room: import("livekit-client").Room,
+    sdk: typeof import("livekit-client"), input: MicrophoneInput) {
+    if (this.stopped || this.microphoneRoom !== room || this.microphoneInput !== input) return;
+    if (this.microphonePublished?.input === input && this.microphonePublished.room === room) {
+      await this.microphone.apply();
+      return;
+    }
+    // Raw publication constructs an initially unmuted SDK wrapper. Prepare our
+    // own user-provided wrapper while unattached, and publish only after mute.
+    const track = new sdk.LocalAudioTrack(input.track, undefined, true);
+    track.on(sdk.TrackEvent.Unmuted, () => this.microphone.guard(input));
+    track.on(sdk.TrackEvent.Restarted, () => this.microphone.guard(input));
+    await this.microphone.prepare(input, track);
+    if (this.stopped || this.room !== room || this.microphoneInput !== input) { track.stop(); return; }
+    await this.microphone.apply();
+    if (this.stopped || this.room !== room || this.microphoneInput !== input) { track.stop(); return; }
+    await room.localParticipant.publishTrack(track, { source: sdk.Track.Source.Microphone });
+    if (this.stopped || this.room !== room || this.microphoneInput !== input) {
+      track.stop();
+      await room.localParticipant.unpublishTrack(track).catch(() => {});
+      return;
+    }
+    this.microphonePublished = { input, room };
+    await this.microphone.apply();
   }
   async enableCamera(enabled: boolean) {
     if (!enabled) {
@@ -343,7 +407,7 @@ export class CallMedia {
       this.local.addTrack(track);
       if (this.pc) await this.transceivers[1]?.sender.replaceTrack(track);
       if (this.room) {
-        const sdk = await import("livekit-client");
+        const sdk = await this.loadLiveKit();
         await this.room.localParticipant.publishTrack(track, {
           source: sdk.Track.Source.Camera,
         });
@@ -409,7 +473,7 @@ export class CallMedia {
     }
   }
   private async publishScreen() {
-    const sdk = await import("livekit-client");
+    const sdk = await this.loadLiveKit();
     if (!this.capture || !this.room) return;
     for (const track of this.capture.getTracks())
       await this.room.localParticipant.publishTrack(track, {
@@ -442,14 +506,70 @@ export class CallMedia {
     this.emit();
   }
   async switchDevice(kind: "audioinput" | "videoinput", deviceId: string) {
+    const revision = kind === "audioinput" ? ++this.microphoneDeviceRevision : 0;
     const stream = await navigator.mediaDevices.getUserMedia(
       kind === "audioinput"
-        ? { audio: { deviceId: { exact: deviceId } }, video: false }
+        ? { audio: deviceId ? { deviceId: { exact: deviceId } } : true, video: false }
         : { audio: false, video: { deviceId: { exact: deviceId } } },
     );
     const track = stream.getTracks()[0];
-    if (this.stopped) {
+    if (!track) throw new Error("No capture device is available");
+    stream.getTracks().filter((candidate) => candidate !== track).forEach((candidate) => candidate.stop());
+    if (this.stopped || (kind === "audioinput" && revision !== this.microphoneDeviceRevision)) {
       track.stop();
+      return;
+    }
+    if (kind === "audioinput") {
+      const input = this.microphone.add(track);
+      try {
+        await this.microphone.serial(async () => {
+          if (this.stopped || revision !== this.microphoneDeviceRevision) { this.microphone.remove(input); return; }
+          const old = this.microphoneInput, oldPublication = this.microphonePublished;
+          try {
+            // Keep the previous capture recoverable, but silent, until replacement succeeds.
+            if (old) this.microphone.setActive(old, false);
+            await this.microphone.apply();
+            if (this.stopped || revision !== this.microphoneDeviceRevision) {
+              this.microphone.remove(input);
+              if (old) this.microphone.setActive(old, true);
+              return;
+            }
+            this.microphoneInput = input;
+            this.local.addTrack(track);
+            if (this.pc) await this.transceivers[0]?.sender.replaceTrack(track);
+            if (this.microphoneRoom) {
+              const sdk = await this.loadLiveKit();
+              if (!this.stopped && this.microphoneRoom) await this.publishMicrophone(this.microphoneRoom, sdk, input);
+            }
+            await this.microphone.apply();
+            if (old) {
+              this.microphone.remove(old);
+              this.local.removeTrack(old.track);
+              if (oldPublication) await oldPublication.room.localParticipant.unpublishTrack(old.track).catch(() => {});
+            }
+            } catch (error) {
+            this.microphone.remove(input);
+            this.local.removeTrack(track);
+            if (this.microphoneRoom) {
+              void this.microphoneRoom.localParticipant.unpublishTrack(track).catch(() => {});
+            }
+            this.microphoneInput = old;
+            this.microphonePublished = oldPublication;
+            if (old) this.microphone.setActive(old, true);
+            // Update intent and close capture now; queued SDK work runs after rollback.
+            void this.microphone.setMuted(true);
+            if (old && this.pc) {
+              try { await this.transceivers[0]?.sender.replaceTrack(old.track); }
+              catch { this.stop(); void api("call_end", { id: this.call.id }).catch(() => {}); }
+            }
+            throw error;
+          }
+        });
+      } catch (error) {
+        await this.microphone.refresh();
+        throw error;
+      }
+      this.emit();
       return;
     }
     const old = this.local.getTracks().find((t) => t.kind === track.kind);
@@ -459,13 +579,13 @@ export class CallMedia {
       old.stop();
     }
     this.local.addTrack(track);
-    track.enabled = track.kind === "audio" ? !this.muted : this.camera;
+    track.enabled = this.camera;
     if (this.pc)
       await this.transceivers[
         track.kind === "audio" ? 0 : 1
       ]?.sender.replaceTrack(track);
     if (this.room) {
-      const sdk = await import("livekit-client");
+      const sdk = await this.loadLiveKit();
       await this.room.localParticipant.publishTrack(track, {
         source:
           track.kind === "audio"
@@ -477,11 +597,14 @@ export class CallMedia {
   }
   stop() {
     this.stopped = true;
+    this.microphone.close();
+    this.microphoneRoom = undefined;
+    this.microphonePublished = undefined;
     clearTimeout(this.poll);
     clearTimeout(this.fallbackTimer);
-    this.pc?.close();
-    void this.room?.disconnect();
+    try { this.pc?.close(); } catch {}
+    try { void this.room?.disconnect().catch(() => {}); } catch {}
     for (const s of [this.local, this.remote, this.screen, this.capture])
-      s?.getTracks().forEach((t) => t.stop());
+      s?.getTracks().forEach((t) => { try { t.stop(); } catch {} });
   }
 }

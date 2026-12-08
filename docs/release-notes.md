@@ -1,12 +1,12 @@
-BroTalk v0.1.3 improves Android call updates and incoming-call alerts. Install the APK over your existing app. Windows v0.1.1 and v0.1.2 remain compatible; the Windows package has updated version metadata with no behavior changes.
+BroTalk v0.1.4 improves microphone mute on Android and Windows. Update both apps to receive each platform's fixes. Install the APK over your existing app using the same signing identity.
 
-- The phone checks ringing calls every two seconds, so accepting on the laptop can connect even if a live update was missed. Idle/active foreground call checks run every five seconds; network latency still applies.
-- Incoming calls show Accept/Decline and ring/vibrate while BroTalk is open, respecting silent, vibrate, and Do Not Disturb modes. Foreground alerts work even if system notification permission is denied.
-- Recover live updates after connection and subscription failures. Call status refreshes independently of slow chat requests.
-- Prevent duplicate call alerts and stop them when a call is answered, declined, cancelled, or expired. Notification taps refresh the current call state.
-- Retain the full-screen Android call layout, floating self-preview, Fit/Fill, and minimize-to-chat behavior from v0.1.2.
+- Android silences microphone capture and checks the outgoing audio track when muting. Incoming audio remains audible.
+- Windows preserves mute when microphone access completes, the call switches to fallback, or the microphone device changes.
+- Microphone changes are serialized and checked across connection changes. Controls show pending changes and report failures; a failed unmute keeps the microphone silent.
+- If the app cannot safely silence outgoing microphone audio, it stops local call media before requesting that the call end.
+- Retain the Android call synchronization, foreground ringtone/vibration, and full-screen layout from previous updates.
 
-Automated checks cover synchronization, reconnects, alert decisions, and database call transitions. Real phone/laptop audio, ringtone, vibration, and operating-system notification behavior still require device verification.
+Automated regression checks cover microphone state and transitions with simulated audio adapters. Real phone/laptop audibility, reconnects, device audio, ringtone, and operating-system notification behavior still require device verification. The reported Android direct-call mute failure has not been reproduced on a physical device by the developer.
 
 BroTalk brings invitation-only accounts, friends, private text conversations, voice/video calling, and screen sharing to Windows and Android.
 
@@ -17,7 +17,7 @@ BroTalk brings invitation-only accounts, friends, private text conversations, vo
 
 Screen capture quality and audio sharing depend on operating-system support, device capabilities, network conditions, and source-app capture permissions. Android requires notification, microphone, camera, and screen-sharing permissions for their respective features.
 
-Android 10+ offers optional device-audio capture during screen sharing. Only apps permitting playback capture can be heard. Device audio is mixed with the microphone channel, so muting also mutes shared audio. Android 8/9 can share screen video only.
+Android 10+ offers optional device-audio capture during screen sharing. Only apps permitting playback capture can be heard. Device audio is mixed with the microphone channel, so muting also mutes shared audio. Windows microphone mute leaves separately shared screen audio playing. Android 8/9 can share screen video only.
 
 Stored text messages use transport encryption and participant access policies; stored chat is not end-to-end encrypted. Direct media is encrypted by WebRTC. LiveKit fallback uses standard encrypted transport.
 

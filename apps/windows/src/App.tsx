@@ -447,8 +447,10 @@ function CallView({
       </div>
       <div className="call-buttons">
         <IconButton
-          title={media?.muted ? "Unmute" : "Mute"}
-          onClick={() => controller.current?.toggleMute()}
+          title={media?.microphone.pending
+            ? (media.microphone.desiredMuted ? "Muting…" : "Unmuting…")
+            : media?.muted ? "Unmute" : "Mute"}
+          onClick={() => { if (controller.current) execute(() => controller.current!.toggleMute()); }}
         >
           {media?.muted ? <MicOff /> : <Mic />}
         </IconButton>
@@ -480,6 +482,12 @@ function CallView({
           <PhoneOff />
         </IconButton>
       </div>
+      <p role="status" aria-live="polite">
+        {media?.microphone.pending
+          ? (media.microphone.desiredMuted ? "Muting…" : "Unmuting…")
+          : media?.muted ? "Muted" : media?.microphone.available ? "Microphone on" : "Starting microphone…"}
+      </p>
+      {media?.microphone.error && <p role="alert">{media.microphone.error}</p>}
       {media?.sharing && (
         <p className="sharing-label">Your screen is being shared</p>
       )}
@@ -1225,7 +1233,7 @@ export default function App() {
             </div>
           ))}
           <p className="muted">
-            BroTalk 0.1.0 · Windows
+            BroTalk 0.1.4 · Windows
             <br />
             Calls adapt to your connection. Higher sharing quality uses more
             data and processing power.

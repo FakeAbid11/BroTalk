@@ -346,7 +346,14 @@ internal fun CallHost(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.Top,
                 ) {
-                    CallControl(if (current?.muted == true) "Unmute" else "Mute", if (current?.muted == true) Icons.Default.MicOff else Icons.Default.Mic, enabled, current?.muted == true, Modifier.weight(1f)) { current?.toggleMute() }
+                    val microphoneState=current?.microphoneState
+                    val microphoneLabel=when(microphoneState) {
+                        MicrophoneState.Muting -> "Muting…"
+                        MicrophoneState.Unmuting -> "Unmuting…"
+                        MicrophoneState.Muted -> "Unmute"
+                        else -> "Mute"
+                    }
+                    CallControl(microphoneLabel, if (current?.muted == true) Icons.Default.MicOff else Icons.Default.Mic, enabled, current?.muted == true, Modifier.weight(1f), stateLabel=if(current?.muted==true) "Microphone muted. Unmute" else microphoneLabel) { current?.toggleMute() }
                     CallControl("Camera", if (current?.camera == true) Icons.Default.Videocam else Icons.Default.VideocamOff, enabled && !cameraBusy, current?.camera == true, Modifier.weight(1f), stateLabel = if (current?.camera == true) "Camera on" else "Camera off", onClick = ::toggleCamera)
                     CallControl("Share", Icons.Default.ScreenShare, enabled && !shareBusy, current?.sharing == true, Modifier.weight(1f), stateLabel = if (current?.sharing == true) "Screen sharing on" else "Share screen") { sheet = CallSheet.Share }
                     CallControl("More", Icons.Default.MoreHoriz, enabled, false, Modifier.weight(1f)) { sheet = CallSheet.More }
