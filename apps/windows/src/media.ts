@@ -9,6 +9,7 @@ export type MediaState = {
   muted: boolean;
   camera: boolean;
   sharing: boolean;
+  receivingScreen: boolean;
 };
 export class CallMedia {
   private call: Call;
@@ -46,6 +47,11 @@ export class CallMedia {
         muted: this.muted,
         camera: this.camera,
         sharing: !!this.capture,
+        // Direct calls reserve a screen receiver before the peer starts sharing.
+        // Its existence (or unmute event) alone does not mean it has screen video.
+        receivingScreen: !!this.screen.getVideoTracks().length &&
+          (this.room ? true : !!(this.call.caller === this.me
+            ? this.call.callee_sharing : this.call.caller_sharing)),
       });
   }
   private fallbackRequested() {
@@ -78,6 +84,7 @@ export class CallMedia {
           { urls: "stun:stun.l.google.com:19302" },
         ],
       });
+      const peer = this.pc;
       const streams = [
         this.local,
         this.local,
@@ -85,7 +92,9 @@ export class CallMedia {
         new MediaStream(),
       ];
       const kinds = ["audio", "video", "video", "audio"] as const;
-      this.transceivers = kinds.map((kind, i) =>
+      // The answerer must use the transceivers created by the remote offer.
+      // Precreating them with addTransceiver leaves its senders unnegotiated.
+      this.transceivers = this.call.caller === this.me ? kinds.map((kind, i) =>
         this.pc!.addTransceiver(
           (i === 0
             ? this.local.getAudioTracks()[0]
@@ -94,7 +103,7 @@ export class CallMedia {
               : undefined) || kind,
           { direction: "sendrecv", streams: [streams[i]] },
         ),
-      );
+      ) : [];
       this.pc.onicecandidate = (e) => {
         if (e.candidate)
           void this.signal({
@@ -103,7 +112,8 @@ export class CallMedia {
           }).catch(() => {});
       };
       this.pc.ontrack = (e) => {
-        const target = e.transceiver.mid === "2" ? this.screen : this.remote;
+        const target = e.transceiver === peer.getTransceivers()[2]
+          ? this.screen : this.remote;
         const add = () => {
           if (!target.getTrackById(e.track.id)) target.addTrack(e.track);
           this.emit();
@@ -178,6 +188,18 @@ export class CallMedia {
         const p = s.payload;
         if (p.type === "offer" && this.call.caller !== this.me) {
           await this.pc.setRemoteDescription({ type: "offer", sdp: p.sdp });
+          this.transceivers = this.pc.getTransceivers();
+          const kinds = ["audio", "video", "video", "audio"];
+          if (this.transceivers.length !== kinds.length ||
+            this.transceivers.some((item, index) => item.receiver.track.kind !== kinds[index]))
+            throw new Error("Unsupported call media layout");
+          for (const [index, item] of this.transceivers.entries()) {
+            item.direction = "sendrecv";
+            const track = index === 0 ? this.local.getAudioTracks()[0]
+              : index === 1 ? this.local.getVideoTracks()[0] : undefined;
+            item.sender.setStreams(index < 2 ? this.local : new MediaStream());
+            await item.sender.replaceTrack(track || null);
+          }
           const answer = await this.pc.createAnswer();
           await this.pc.setLocalDescription(answer);
           await this.signal({ type: "answer", sdp: answer.sdp });
@@ -211,6 +233,7 @@ export class CallMedia {
     }
     if (call.transport === "livekit" && this.ready && !this.room && !this.switching)
       await this.fallback();
+    this.emit();
   }
   private async fallback() {
     if (this.stopped || this.switching) return;
@@ -294,7 +317,7 @@ export class CallMedia {
   async enableCamera(enabled: boolean) {
     if (!enabled) {
       for (const track of this.local.getVideoTracks()) {
-        if (this.pc) await this.transceivers[1].sender.replaceTrack(null);
+        if (this.pc) await this.transceivers[1]?.sender.replaceTrack(null);
         if (this.room) await this.room.localParticipant.unpublishTrack(track);
         this.local.removeTrack(track);
         track.stop();
@@ -318,7 +341,7 @@ export class CallMedia {
       }
       const track = stream.getVideoTracks()[0];
       this.local.addTrack(track);
-      if (this.pc) await this.transceivers[1].sender.replaceTrack(track);
+      if (this.pc) await this.transceivers[1]?.sender.replaceTrack(track);
       if (this.room) {
         const sdk = await import("livekit-client");
         await this.room.localParticipant.publishTrack(track, {
@@ -335,6 +358,8 @@ export class CallMedia {
       await this.stopShare();
       return;
     }
+    if (this.pc && !this.transceivers[2])
+      throw new Error("Wait for the call to connect before sharing your screen.");
     const resolution =
       quality === "720p"
         ? 1280
@@ -358,7 +383,7 @@ export class CallMedia {
     video.onended = () => void this.stopShare();
     this.emit();
     try {
-      if (this.pc) {
+      if (this.pc && this.transceivers.length) {
         await this.transceivers[2].sender.replaceTrack(video);
         const params = this.transceivers[2].sender.getParameters();
         if (params.encodings.length) {
@@ -438,7 +463,7 @@ export class CallMedia {
     if (this.pc)
       await this.transceivers[
         track.kind === "audio" ? 0 : 1
-      ].sender.replaceTrack(track);
+      ]?.sender.replaceTrack(track);
     if (this.room) {
       const sdk = await import("livekit-client");
       await this.room.localParticipant.publishTrack(track, {

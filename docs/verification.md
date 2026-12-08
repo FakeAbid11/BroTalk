@@ -4,11 +4,11 @@ GitHub Actions [run 48007085930](https://github.com/FakeAbid11/BroTalk/actions/r
 
 Backend deployment is verified separately by its workflow, including anonymous-access rejection, invalid-invitation rejection, and disabled public signup. The release workflow requires successful build and deployment runs for the exact release commit.
 
-The applications have not yet been installed or tested on the owner's physical devices.
+The owner installed v0.1.0 on Windows and Android, created accounts, and connected a direct call. Audio worked in both directions. During that call Android's remote-video area stayed black, while Windows showed the remote camera as a small thumbnail. Version 0.1.1 corrects media negotiation and screen selection; physical-device confirmation of that fix is pending.
 
 Required device checks:
 
-- Install and launch on Windows 10/11 and Android 8+.
+- Update both installed apps to v0.1.1 and confirm remote video fills the main call area when nobody is sharing a screen.
 - Complete owner setup; create and redeem an invitation; reject invitation reuse.
 - Add friends, exchange Bangla and English messages, restart and reconnect.
 - Call Windows to Android and Android to Windows on separate networks.
