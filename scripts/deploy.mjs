@@ -27,7 +27,8 @@ async function management(path, method = "GET", body) {
     throw new Error(
       `Supabase ${path} failed (${r.status}); inspect project-scoped token permissions`,
     );
-  return r.status === 204 ? null : r.json();
+  const text = await r.text();
+  return text.trim() ? JSON.parse(text) : null;
 }
 // Disable public registration before creating any application objects.
 await management("config/auth", "PATCH", {
