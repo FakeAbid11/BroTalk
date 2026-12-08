@@ -1,0 +1,32 @@
+{
+  "name": "brotalk",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --config apps/windows/vite.config.ts",
+    "build:web": "tsc --noEmit && vite build --config apps/windows/vite.config.ts",
+    "test": "tsx --test tests/*.test.ts",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "2.89.0",
+    "@tauri-apps/api": "2.13.0",
+    "@tauri-apps/plugin-notification": "2.8.1",
+    "@tauri-apps/plugin-opener": "2.7.3",
+    "livekit-client": "2.16.1",
+    "lucide-react": "0.562.0",
+    "react": "19.2.3",
+    "react-dom": "19.2.3"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.0",
+    "@types/node": "22.19.3",
+    "@types/react": "19.2.7",
+    "@types/react-dom": "19.2.3",
+    "@vitejs/plugin-react": "5.1.2",
+    "tsx": "4.21.0",
+    "typescript": "5.9.3",
+    "vite": "7.3.0"
+  }
+}

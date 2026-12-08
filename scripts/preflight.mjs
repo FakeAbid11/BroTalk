@@ -1,0 +1,85 @@
+import { createHmac, createPrivateKey, sign } from "node:crypto";
+const required = [
+  "SUPABASE_URL",
+  "SUPABASE_PROJECT_REF",
+  "SUPABASE_PUBLISHABLE_KEY",
+  "SUPABASE_ACCESS_TOKEN",
+  "FIREBASE_PROJECT_ID",
+  "GOOGLE_SERVICES_JSON",
+  "FIREBASE_SERVICE_ACCOUNT_JSON",
+  "LIVEKIT_URL",
+  "LIVEKIT_API_KEY",
+  "LIVEKIT_API_SECRET",
+  "OWNER_SETUP_CODE",
+];
+if (required.some((name) => !process.env[name]))
+  throw new Error("One or more required repository secrets are missing");
+const e = process.env;
+if (
+  new URL(e.SUPABASE_URL).hostname !== `${e.SUPABASE_PROJECT_REF}.supabase.co`
+)
+  throw new Error("SUPABASE_URL and SUPABASE_PROJECT_REF do not match");
+const firebase = JSON.parse(e.GOOGLE_SERVICES_JSON),
+  sa = JSON.parse(e.FIREBASE_SERVICE_ACCOUNT_JSON);
+if (
+  firebase.project_info.project_id !== e.FIREBASE_PROJECT_ID ||
+  sa.project_id !== e.FIREBASE_PROJECT_ID
+)
+  throw new Error("Firebase configuration files belong to different projects");
+if (
+  !firebase.client.some(
+    (c) =>
+      c.client_info.android_client_info.package_name ===
+      "com.fakeabid11.brotalk",
+  )
+)
+  throw new Error("Firebase Android package must be com.fakeabid11.brotalk");
+const management = await fetch(
+  `https://api.supabase.com/v1/projects/${e.SUPABASE_PROJECT_REF}/config/auth`,
+  { headers: { Authorization: `Bearer ${e.SUPABASE_ACCESS_TOKEN}` } },
+);
+if (!management.ok)
+  throw new Error(
+    `Supabase deployment token or project configuration invalid (${management.status})`,
+  );
+const health = await fetch(`${e.SUPABASE_URL}/auth/v1/health`, {
+  headers: { apikey: e.SUPABASE_PUBLISHABLE_KEY },
+});
+if (!health.ok)
+  throw new Error(`Supabase publishable key rejected (${health.status})`);
+const base64 = (value) =>
+  Buffer.from(JSON.stringify(value)).toString("base64url");
+const now = Math.floor(Date.now() / 1000);
+const unsigned = `${base64({ alg: "HS256", typ: "JWT" })}.${base64({ iss: e.LIVEKIT_API_KEY, sub: "brotalk-preflight", nbf: now - 5, exp: now + 60, video: { roomList: true } })}`;
+const jwt = `${unsigned}.${createHmac("sha256", e.LIVEKIT_API_SECRET).update(unsigned).digest("base64url")}`;
+const lk = new URL(e.LIVEKIT_URL);
+lk.protocol = "https:";
+lk.pathname = "/twirp/livekit.RoomService/ListRooms";
+const livekit = await fetch(lk, {
+  method: "POST",
+  headers: {
+    Authorization: `Bearer ${jwt}`,
+    "Content-Type": "application/json",
+  },
+  body: "{}",
+});
+if (!livekit.ok)
+  throw new Error(
+    `LiveKit project URL or API credentials rejected (${livekit.status})`,
+  );
+const claim = `${base64({ alg: "RS256", typ: "JWT" })}.${base64({ iss: sa.client_email, scope: "https://www.googleapis.com/auth/firebase.messaging", aud: "https://oauth2.googleapis.com/token", iat: now, exp: now + 300 })}`;
+const assertion = `${claim}.${sign("RSA-SHA256", Buffer.from(claim), createPrivateKey(sa.private_key)).toString("base64url")}`;
+const oauth = await fetch("https://oauth2.googleapis.com/token", {
+  method: "POST",
+  body: new URLSearchParams({
+    grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+    assertion,
+  }),
+});
+if (!oauth.ok)
+  throw new Error(
+    `Firebase notification credentials rejected (${oauth.status})`,
+  );
+console.log(
+  "Supabase, LiveKit, Firebase, and Android configuration verified. No credentials logged.",
+);

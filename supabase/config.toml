@@ -1,0 +1,12 @@
+project_id = "brotalk"
+
+[auth]
+enable_signup = false
+minimum_password_length = 10
+
+[auth.email]
+enable_signup = false
+enable_confirmations = true
+
+[functions.api]
+verify_jwt = false
