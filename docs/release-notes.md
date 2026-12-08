@@ -1,12 +1,12 @@
-BroTalk v0.1.2 gives Android calls a dedicated full-screen layout. Install the APK over your existing app. Windows v0.1.1 remains compatible; the Windows package has updated version metadata with no layout changes.
+BroTalk v0.1.3 improves Android call updates and incoming-call alerts. Install the APK over your existing app. Windows v0.1.1 and v0.1.2 remain compatible; the Windows package has updated version metadata with no behavior changes.
 
-- See a large remote video with your camera preview floating in the corner. Fit shows the entire picture; Fill optionally crops camera video. Shared screens always fit.
-- Minimize to chat or friends and return to the same call without reconnecting.
-- Keep mute, camera, share, more, and end controls within reach. Camera switching and speaker controls are in More.
-- Choose screen-sharing quality, frame rate, and optional device audio only when starting a share.
-- Read the installed version correctly in Android Settings.
+- The phone checks ringing calls every two seconds, so accepting on the laptop can connect even if a live update was missed. Idle/active foreground call checks run every five seconds; network latency still applies.
+- Incoming calls show Accept/Decline and ring/vibrate while BroTalk is open, respecting silent, vibrate, and Do Not Disturb modes. Foreground alerts work even if system notification permission is denied.
+- Recover live updates after connection and subscription failures. Call status refreshes independently of slow chat requests.
+- Prevent duplicate call alerts and stop them when a call is answered, declined, cancelled, or expired. Notification taps refresh the current call state.
+- Retain the full-screen Android call layout, floating self-preview, Fit/Fill, and minimize-to-chat behavior from v0.1.2.
 
-The v0.1.1 media fixes are retained. Automated builds cannot confirm native video layering or the final layout on a phone; those device checks remain pending.
+Automated checks cover synchronization, reconnects, alert decisions, and database call transitions. Real phone/laptop audio, ringtone, vibration, and operating-system notification behavior still require device verification.
 
 BroTalk brings invitation-only accounts, friends, private text conversations, voice/video calling, and screen sharing to Windows and Android.
 

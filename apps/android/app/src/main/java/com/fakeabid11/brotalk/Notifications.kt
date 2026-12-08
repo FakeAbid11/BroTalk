@@ -23,6 +23,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 class BroTalkApplication : Application() {
@@ -32,6 +33,7 @@ class BroTalkApplication : Application() {
         manager.createNotificationChannel(NotificationChannel("messages", "Messages", NotificationManager.IMPORTANCE_DEFAULT))
         manager.createNotificationChannel(NotificationChannel("calls", "Incoming calls", NotificationManager.IMPORTANCE_HIGH))
         manager.createNotificationChannel(NotificationChannel("ongoing", "Active call", NotificationManager.IMPORTANCE_LOW))
+        CallAlerts.init(this)
     }
 }
 fun callNotification(context: android.content.Context): Notification {
@@ -56,22 +58,30 @@ class PushService : FirebaseMessagingService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     override fun onNewToken(token: String) { if (Api.session != null) scope.launch { runCatching { Api.call("device", obj("token" to token)) } } }
     override fun onMessageReceived(message: RemoteMessage) {
-        if(Api.session == null) return
+        val session = Api.sessionSnapshot()
+        val credentials = session.value ?: return
+        val data = message.data
+        val isCall = data["type"] == "call"
+        if(isCall) CallAlerts.hint()
+        val actor = credentials.optJSONObject("user")?.text("id") ?: return
+        val sessionRevision = session.revision
         runBlocking {withTimeoutOrNull(8000) {
             runCatching {
-                val data = message.data
-                val isCall = data["type"] == "call"
                 if(isCall) {
                     val state=Api.call("snapshot") as org.json.JSONObject
-                    if(state.getJSONArray("calls").objects().none { it.text("id")==data["id"] && CallPolicy.canRing(it.text("status"),it.text("created_at")) }) return@runCatching
+                    val call = state.getJSONArray("calls").objects().find { it.text("id") == data["id"] && it.text("callee") == actor }
+                    withContext(Dispatchers.Main.immediate) {
+                        CallAlerts.receivePush(call, data["id"] ?: "", actor, sessionRevision)
+                    }
+                    return@runCatching
                 }
+                if(Api.session == null || Api.me != actor || Api.sessionRevision != sessionRevision) return@runCatching
                 val open = Intent(this@PushService, MainActivity::class.java).putExtra("peer", data["peer"]).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
                 val pending = PendingIntent.getActivity(this@PushService, (data["id"] ?: "").hashCode(), open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-                val notification = NotificationCompat.Builder(this@PushService, if(isCall) "calls" else "messages")
+                val notification = NotificationCompat.Builder(this@PushService, "messages")
                     .setSmallIcon(R.drawable.ic_brotalk).setContentTitle(data["title"] ?: "BroTalk").setContentText(data["body"] ?: "Open BroTalk")
-                    .setContentIntent(pending).setAutoCancel(true).setCategory(if(isCall) NotificationCompat.CATEGORY_CALL else NotificationCompat.CATEGORY_MESSAGE)
-                    .setPriority(if(isCall) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
-                    .apply { if(isCall) setTimeoutAfter(40000) }.build()
+                    .setContentIntent(pending).setAutoCancel(true).setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                    .setPriority(NotificationCompat.PRIORITY_DEFAULT).build()
                 if(Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(this@PushService, Manifest.permission.POST_NOTIFICATIONS)==PackageManager.PERMISSION_GRANTED)
                     NotificationManagerCompat.from(this@PushService).notify((data["id"] ?: "").hashCode(),notification)
             }
