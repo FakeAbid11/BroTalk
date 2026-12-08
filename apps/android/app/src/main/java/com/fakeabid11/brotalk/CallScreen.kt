@@ -112,10 +112,12 @@ internal fun CallHost(
                 scope.launch {
                     try {
                         Api.call("call_accept", obj("id" to id))
+                        CallAlerts.actionSucceeded(id)
                         if (lifetime.alive) refresh()
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (error: Exception) {
+                        CallAlerts.actionFailed(id)
                         if (lifetime.alive) reportError(error.message ?: "Call unavailable")
                     } finally {
                         accepting = false
@@ -123,10 +125,12 @@ internal fun CallHost(
                 }
             } else {
                 accepting = false
+                CallAlerts.actionFailed(id)
                 reportError("Microphone permission is required for calls")
             }
         } else {
             accepting = false
+            CallAlerts.actionFailed(id)
         }
     }
     val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -164,6 +168,7 @@ internal fun CallHost(
     fun acceptCall() {
         if (accepting || ending || latestStatus != "ringing") return
         accepting = true
+        CallAlerts.actionStarted(id)
         try {
             acceptPermission.launch(
                 if (call.text("kind") == "video") arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
@@ -171,6 +176,7 @@ internal fun CallHost(
             )
         } catch (error: Exception) {
             accepting = false
+            CallAlerts.actionFailed(id)
             reportError(error.message ?: "Could not request call permissions")
         }
     }
@@ -178,6 +184,7 @@ internal fun CallHost(
     fun endCall() {
         if (ending) return
         ending = true
+        CallAlerts.actionStarted(id)
         accepting = false
         pendingCamera = null
         pendingShare = null
@@ -194,6 +201,7 @@ internal fun CallHost(
             scope.launch {
                 try {
                     Api.call(if (incoming && latestStatus == "ringing") "call_decline" else "call_end", obj("id" to id))
+                    CallAlerts.actionSucceeded(id)
                     if (lifetime.alive) {
                         ending = false
                         refresh()
@@ -202,6 +210,7 @@ internal fun CallHost(
                     throw cancelled
                 } catch (error: Exception) {
                     ending = false
+                    CallAlerts.actionFailed(id)
                     if (lifetime.alive) reportError(error.message ?: "Could not end call")
                 }
             }
@@ -281,6 +290,7 @@ internal fun CallHost(
     DisposableEffect(id) {
         onDispose {
             lifetime.alive = false
+            CallAlerts.actionFailed(id)
             engine?.stop()
         }
     }

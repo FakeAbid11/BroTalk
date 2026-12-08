@@ -14,6 +14,17 @@ do $$ declare a uuid='00000000-0000-0000-0000-000000000001'; b uuid='00000000-00
  if (select count(*) from public.messages)<>1 then raise exception 'Message retry duplicated'; end if;
  c=public.command(a,'call_start',jsonb_build_object('peer',b,'kind','voice'));
  perform public.command(b,'call_accept',jsonb_build_object('id',c->>'id'));
+ if not (public.command(a,'snapshot')->'calls' @> jsonb_build_array(jsonb_build_object('id',c->>'id','status','active')))
+ or not (public.command(b,'snapshot')->'calls' @> jsonb_build_array(jsonb_build_object('id',c->>'id','status','active'))) then raise exception 'Accepted call missing from participant snapshot'; end if;
+ perform public.command(a,'call_end',jsonb_build_object('id',c->>'id'));
+ if not (public.command(a,'snapshot')->'calls' @> jsonb_build_array(jsonb_build_object('id',c->>'id','status','ended')))
+ or not (public.command(b,'snapshot')->'calls' @> jsonb_build_array(jsonb_build_object('id',c->>'id','status','ended'))) then raise exception 'Ended call missing from participant snapshot'; end if;
+ c=public.command(a,'call_start',jsonb_build_object('peer',b,'kind','voice'));
+ perform public.command(b,'call_decline',jsonb_build_object('id',c->>'id'));
+ if not (public.command(a,'snapshot')->'calls' @> jsonb_build_array(jsonb_build_object('id',c->>'id','status','declined')))
+ or not (public.command(b,'snapshot')->'calls' @> jsonb_build_array(jsonb_build_object('id',c->>'id','status','declined'))) then raise exception 'Declined call missing from participant snapshot'; end if;
+ c=public.command(a,'call_start',jsonb_build_object('peer',b,'kind','voice'));
+ perform public.command(b,'call_accept',jsonb_build_object('id',c->>'id'));
  perform public.command(b,'block',jsonb_build_object('peer',a));
  if exists(select 1 from public.calls where status='active') then raise exception 'Block left a call active'; end if;
  perform public.command(b,'unblock',jsonb_build_object('peer',a));
