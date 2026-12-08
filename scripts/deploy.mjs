@@ -3,6 +3,17 @@ const ref = process.env.SUPABASE_PROJECT_REF;
 const access = process.env.SUPABASE_ACCESS_TOKEN;
 if (!ref || !access)
   throw new Error("Supabase deployment configuration is incomplete");
+function diagnostics(result) {
+  let output = [result.stdout, result.stderr].filter(Boolean).join("\n");
+  for (const name of ["SUPABASE_ACCESS_TOKEN", "SUPABASE_DB_PASSWORD", "OWNER_SETUP_CODE", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET", "FIREBASE_SERVICE_ACCOUNT_JSON"]) {
+    const value = process.env[name];
+    if (value) {
+      output = output.replaceAll(value, "[redacted]");
+      output = output.replaceAll(encodeURIComponent(value), "[redacted]");
+    }
+  }
+  console.error(output);
+}
 async function management(path, method = "GET", body) {
   const r = await fetch(`https://api.supabase.com/v1/projects/${ref}/${path}`, {
     method,
@@ -30,22 +41,19 @@ const linked = spawnSync("supabase", ["link", "--project-ref", ref], {
   encoding: "utf8",
   shell: process.platform === "win32",
 });
-if (linked.status !== 0)
+if (linked.status !== 0) {
+  diagnostics(linked);
   throw new Error(
     "Could not link Supabase project. Check project reference, DB password, and deployment-token permissions.",
   );
+}
 const pushed = spawnSync("supabase", ["db", "push", "--yes"], {
   stdio: "pipe",
   encoding: "utf8",
   shell: process.platform === "win32",
 });
 if (pushed.status !== 0) {
-  console.error(
-    pushed.stdout?.replaceAll(
-      process.env.SUPABASE_DB_PASSWORD || "__none__",
-      "[redacted]",
-    ),
-  );
+  diagnostics(pushed);
   throw new Error("Database migration failed");
 }
 const secrets = [
@@ -64,7 +72,7 @@ const deployed = spawnSync(
   { stdio: "pipe", encoding: "utf8", shell: process.platform === "win32" },
 );
 if (deployed.status !== 0) {
-  console.error(deployed.stderr);
+  diagnostics(deployed);
   throw new Error("Edge Function deployment failed");
 }
 const apiUrl = `${process.env.SUPABASE_URL}/functions/v1/api`;

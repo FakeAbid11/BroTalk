@@ -22,6 +22,7 @@ export class CallMedia {
   private transceivers: RTCRtpTransceiver[] = [];
   private cursor = 0;
   private stopped = false;
+  private ready = false;
   private queue: RTCIceCandidateInit[] = [];
   private poll?: ReturnType<typeof setTimeout>;
   private fallbackTimer?: ReturnType<typeof setTimeout>;
@@ -47,6 +48,9 @@ export class CallMedia {
         sharing: !!this.capture,
       });
   }
+  private fallbackRequested() {
+    return this.call.transport === "livekit";
+  }
   async start() {
     try {
       const audio = await navigator.mediaDevices.getUserMedia({
@@ -63,7 +67,8 @@ export class CallMedia {
       }
       audio.getTracks().forEach((t) => this.local.addTrack(t));
       if (this.call.kind === "video") await this.enableCamera(true);
-      if (this.call.transport === "livekit") {
+      if (this.fallbackRequested()) {
+        this.ready = true;
         await this.fallback();
         return;
       }
@@ -130,6 +135,11 @@ export class CallMedia {
         const offer = await this.pc.createOffer();
         await this.pc.setLocalDescription(offer);
         await this.signal({ type: "offer", sdp: offer.sdp });
+      }
+      this.ready = true;
+      if (this.fallbackRequested()) {
+        await this.fallback();
+        return;
       }
       this.readSignals();
       this.scheduleFallback(14000);
@@ -199,7 +209,7 @@ export class CallMedia {
       this.stop();
       return;
     }
-    if (call.transport === "livekit" && !this.room && !this.switching)
+    if (call.transport === "livekit" && this.ready && !this.room && !this.switching)
       await this.fallback();
   }
   private async fallback() {
@@ -271,6 +281,7 @@ export class CallMedia {
       this.status = `Fallback unavailable: ${e instanceof Error ? e.message : "connection failed"}`;
       this.emit();
       await api("call_end", { id: this.call.id }).catch(() => {});
+      this.stop();
     } finally {
       this.switching = false;
     }
@@ -345,26 +356,32 @@ export class CallMedia {
     const video = stream.getVideoTracks()[0];
     video.contentHint = "detail";
     video.onended = () => void this.stopShare();
-    if (this.pc) {
-      await this.transceivers[2].sender.replaceTrack(video);
-      const params = this.transceivers[2].sender.getParameters();
-      if (params.encodings.length) {
-        params.encodings[0].maxBitrate =
-          resolution === 3840
-            ? 16000000
-            : resolution === 1920
-              ? 8000000
-              : 3000000;
-        await this.transceivers[2].sender.setParameters(params);
-      }
-      if (stream.getAudioTracks()[0])
-        await this.transceivers[3].sender.replaceTrack(
-          stream.getAudioTracks()[0],
-        );
-    }
-    if (this.room) await this.publishScreen();
-    await api("call_media", { id: this.call.id, sharing: true });
     this.emit();
+    try {
+      if (this.pc) {
+        await this.transceivers[2].sender.replaceTrack(video);
+        const params = this.transceivers[2].sender.getParameters();
+        if (params.encodings.length) {
+          params.encodings[0].maxBitrate =
+            resolution === 3840
+              ? 16000000
+              : resolution === 1920
+                ? 8000000
+                : 3000000;
+          await this.transceivers[2].sender.setParameters(params);
+        }
+        if (stream.getAudioTracks()[0])
+          await this.transceivers[3].sender.replaceTrack(
+            stream.getAudioTracks()[0],
+          );
+      }
+      if (this.room) await this.publishScreen();
+      await api("call_media", { id: this.call.id, sharing: true });
+      this.emit();
+    } catch (error) {
+      await this.stopShare();
+      throw error;
+    }
   }
   private async publishScreen() {
     const sdk = await import("livekit-client");
@@ -382,14 +399,18 @@ export class CallMedia {
   async stopShare() {
     const stream = this.capture;
     this.capture = undefined;
-    if (this.pc) {
-      await this.transceivers[2].sender.replaceTrack(null);
-      await this.transceivers[3].sender.replaceTrack(null);
-    }
-    for (const t of stream?.getTracks() || []) {
-      if (this.room) await this.room.localParticipant.unpublishTrack(t);
-      t.stop();
-    }
+    stream?.getTracks().forEach((track) => track.stop());
+    this.emit();
+    await Promise.allSettled([
+      ...(this.pc
+        ? this.transceivers.slice(2).map((item) => item.sender.replaceTrack(null))
+        : []),
+      ...(this.room
+        ? (stream?.getTracks() || []).map((track) =>
+            this.room!.localParticipant.unpublishTrack(track),
+          )
+        : []),
+    ]);
     await api("call_media", { id: this.call.id, sharing: false }).catch(
       () => {},
     );

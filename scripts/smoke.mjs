@@ -36,7 +36,7 @@ const signup = await request("/auth/v1/signup", {
   password: randomBytes(24).toString("hex"),
 });
 const signupResult = await signup.json();
-if (signup.ok || signupResult.code !== "signup_disabled")
+if (signup.ok || (signupResult.error_code || signupResult.code) !== "signup_disabled")
   throw new Error("Public Supabase account registration must remain disabled");
 
 console.log("Deployed backend verified: private endpoints reject anonymous access, invalid invitations fail, and public signup is disabled.");

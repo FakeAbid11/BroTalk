@@ -161,6 +161,7 @@ class MainActivity : ComponentActivity() {
     val projection=rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()){result->if(result.resultCode==Activity.RESULT_OK && result.data!=null)engine?.launch{engine?.share(result.data!!,width,fps,deviceAudio)}}
     LaunchedEffect(id,call.text("status")){if(call.text("status")=="active" && engine==null){val c=CallEngine(context.applicationContext,id,!incoming,call.text("kind")=="video"&&ContextCompat.checkSelfPermission(context,Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED);engine=c;c.start(call.text("transport"))}}
     LaunchedEffect(call.toString()){engine?.update(call)}
+    LaunchedEffect(id,call.text("status")){if(call.text("status")=="ringing"){val remaining=runCatching{Instant.parse(call.text("created_at")).toEpochMilli()+45100-System.currentTimeMillis()}.getOrDefault(0);delay(remaining.coerceIn(0L,45100L));onRefresh()}}
     DisposableEffect(id){onDispose{engine?.stop()}}
     Column(Modifier.fillMaxWidth().background(Color(0xff191c22)).padding(14.dp),horizontalAlignment=Alignment.CenterHorizontally){
         if(call.text("status")=="ringing"){

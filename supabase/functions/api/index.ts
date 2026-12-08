@@ -48,11 +48,17 @@ const authClient = () =>
 async function livekitCleanup(call: Record<string, string>) {
   if (call.transport !== "livekit") return;
   try {
-    await new RoomServiceClient(
+    const service = new RoomServiceClient(
       Deno.env.get("LIVEKIT_URL")!.replace("wss:", "https:"),
       Deno.env.get("LIVEKIT_API_KEY"),
       Deno.env.get("LIVEKIT_API_SECRET"),
-    ).deleteRoom(call.id);
+    );
+    await Promise.allSettled(
+      [call.caller, call.callee].map((identity) =>
+        service.removeParticipant(call.id, identity),
+      ),
+    );
+    await service.deleteRoom(call.id);
   } catch {
     /* Already closed rooms are harmless. */
   }

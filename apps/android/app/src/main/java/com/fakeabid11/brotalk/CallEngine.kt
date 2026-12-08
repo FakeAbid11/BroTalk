@@ -217,7 +217,7 @@ class CallEngine(private val context: Context, val id: String, private val calle
         screenCapturer!!.initialize(screenHelper,context,screenSource!!.capturerObserver)
         screenCapturer!!.startCapture(dimensions.first,dimensions.second,fps)
         if(deviceAudio&&Build.VERSION.SDK_INT>=29){
-            screenAudio=ScreenAudioCapturer(screenCapturer!!.mediaProjection).apply{gain=0.7f}
+            screenAudio=ScreenAudioCapturer(screenCapturer!!.mediaProjection?:throw IllegalStateException("Screen capture stopped")).apply{gain=0.7f}
             directAudio.bufferCallback=screenAudio;sharingAudio=true
         }
         screenTrack=factory!!.createVideoTrack("screen",screenSource)
@@ -244,7 +244,7 @@ class CallEngine(private val context: Context, val id: String, private val calle
         track?.addSink(renderer)
         return { runCatching { track?.removeSink(renderer) };renderer.release() }
     }
-    fun hangup(){launch { runCatching { Api.call("call_end",obj("id" to id)) };stop() }}
+    fun hangup(){scope.launch {withContext(NonCancellable){stop();runCatching {Api.call("call_end",obj("id" to id))}}}}
     private fun stopScreenAudio(){
         directAudio.bufferCallback=null
         (room?.localParticipant?.getTrackPublication(Track.Source.MICROPHONE)?.track as? io.livekit.android.room.track.LocalAudioTrack)?.setAudioBufferCallback(null)

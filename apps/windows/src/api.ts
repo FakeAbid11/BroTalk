@@ -1,8 +1,8 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { createClient } from "@supabase/supabase-js";
 import type { Session } from "../../../packages/contracts";
-export const serviceUrl = import.meta.env.VITE_SUPABASE_URL || "";
-const publicKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY || "";
+export const serviceUrl = import.meta.env?.VITE_SUPABASE_URL || "";
+const publicKey = import.meta.env?.VITE_SUPABASE_PUBLISHABLE_KEY || "";
 export const supabase =
   serviceUrl && publicKey
     ? createClient(serviceUrl, publicKey, {
@@ -54,6 +54,7 @@ async function raw(
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },
     body: JSON.stringify({ action, body }),
+    signal: AbortSignal.timeout(30000),
   });
   const data = await response.json();
   if (!response.ok) {

@@ -4,16 +4,22 @@ import android.content.Context
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Response
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
+import java.io.IOException
+import kotlin.coroutines.resumeWithException
 
 fun obj(vararg pairs: Pair<String, Any?>) = JSONObject().apply { pairs.forEach { put(it.first, it.second ?: JSONObject.NULL) } }
 fun JSONArray.objects(): List<JSONObject> = (0 until length()).map { getJSONObject(it) }
@@ -32,12 +38,20 @@ object Api {
         session = runCatching { preferences.getString("session", null)?.let(::JSONObject) }.getOrNull()
     }
     private fun save(value: JSONObject?) { session = value; preferences.edit().putString("session", value?.toString()).apply() }
+    private suspend fun execute(request: Request): Response = suspendCancellableCoroutine { continuation ->
+        val call=http.newCall(request)
+        continuation.invokeOnCancellation {call.cancel()}
+        call.enqueue(object:Callback{
+            override fun onFailure(call:Call,error:IOException){if(continuation.isActive)continuation.resumeWithException(error)}
+            override fun onResponse(call:Call,response:Response){continuation.resume(response,onCancellation={_,value,_->value.close()})}
+        })
+    }
     private suspend fun raw(action: String, body: JSONObject, token: String? = null): Any = withContext(Dispatchers.IO) {
         val builder = Request.Builder().url("${BuildConfig.SUPABASE_URL}/functions/v1/api")
             .header("apikey", BuildConfig.SUPABASE_KEY)
             .post(obj("action" to action, "body" to body).toString().toRequestBody("application/json".toMediaType()))
         if (!token.isNullOrEmpty()) builder.header("Authorization", "Bearer $token")
-        http.newCall(builder.build()).execute().use { response ->
+        execute(builder.build()).use { response ->
             val text = response.body?.string() ?: throw IllegalStateException("Empty server response")
             if (!response.isSuccessful) { if(response.code==401)save(null);throw IllegalStateException(runCatching { JSONObject(text).text("error") }.getOrDefault("Connection failed")) }
             when { text.startsWith("[") -> JSONArray(text); text == "null" -> JSONObject.NULL; else -> JSONObject(text) }

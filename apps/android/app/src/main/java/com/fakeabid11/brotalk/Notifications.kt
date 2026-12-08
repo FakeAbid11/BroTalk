@@ -22,6 +22,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 
 class BroTalkApplication : Application() {
     override fun onCreate() {
@@ -54,7 +56,7 @@ class PushService : FirebaseMessagingService() {
     override fun onNewToken(token: String) { if (Api.session != null) scope.launch { runCatching { Api.call("device", obj("token" to token)) } } }
     override fun onMessageReceived(message: RemoteMessage) {
         if(Api.session == null) return
-        scope.launch {
+        runBlocking {withTimeoutOrNull(8000) {
             runCatching {
                 val data = message.data
                 val isCall = data["type"] == "call"
@@ -72,7 +74,7 @@ class PushService : FirebaseMessagingService() {
                 if(Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(this@PushService, Manifest.permission.POST_NOTIFICATIONS)==PackageManager.PERMISSION_GRANTED)
                     NotificationManagerCompat.from(this@PushService).notify((data["id"] ?: "").hashCode(),notification)
             }
-        }
+        }}
     }
     override fun onDestroy() { scope.cancel(); super.onDestroy() }
 }

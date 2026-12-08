@@ -332,6 +332,12 @@ function CallView({
   useEffect(() => {
     void controller.current?.update(call);
   }, [call]);
+  useEffect(() => {
+    if (call.status !== "ringing") return;
+    const remaining = Date.parse(call.created_at) + 45100 - Date.now();
+    const timeout = setTimeout(onChange, Math.max(0, Math.min(45100, remaining)));
+    return () => clearTimeout(timeout);
+  }, [call.id, call.status]);
   const execute = (fn: () => Promise<unknown>) =>
     void fn().catch((e) => onError(e.message));
   if (call.status === "ringing")
@@ -465,6 +471,7 @@ function CallView({
           danger
           onClick={() =>
             execute(async () => {
+              controller.current?.stop();
               await api("call_end", { id: call.id });
               onChange();
             })
