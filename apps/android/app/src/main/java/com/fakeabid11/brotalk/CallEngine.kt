@@ -128,7 +128,7 @@ class CallEngine(private val context: Context, val id: String, private val calle
             }
             scheduleFallback(14000)
         }
-        scope.launch { while(isActive && !stopped) { delay(20000); runCatching { update(Api.call("call_heartbeat",obj("id" to id)) as JSONObject) } } }
+        scope.launch { while(isActive && !stopped) { delay(20000); runCatching { update(Api.call("call_heartbeat",obj("id" to id)) as JSONObject) }.onFailure { if(Api.session==null)stop() } } }
     }
     private fun scheduleFallback(ms: Long) { fallbackJob?.cancel(); fallbackJob=scope.launch { delay(ms); if(!connected && !stopped) { runCatching { Api.call("call_fallback",obj("id" to id)); launch { fallback() } }.onFailure { error=it.message ?: "Fallback unavailable" } } } }
     fun update(call: JSONObject) { if(call.text("status")!="active"){stop();return};val shared=call.optBoolean(if(caller)"callee_sharing"else"caller_sharing");if(shared!=remoteSharing){remoteSharing=shared;renderVersion++};if(call.text("transport")=="livekit" && transport!="livekit" && !switching) launch { fallback() } }

@@ -24,7 +24,10 @@ export async function restoreSession() {
       ? await invoke<string | null>("load_session")
       : sessionStorage.getItem("brotalk.session");
     session = value ? JSON.parse(value) : null;
-    if (session) await refresh();
+    if (session) {
+      await refresh();
+      await supabase?.realtime.setAuth(session!.access_token);
+    }
   } catch {
     session = null;
   }
@@ -80,7 +83,12 @@ export async function api<T = unknown>(
   body: Record<string, unknown> = {},
 ): Promise<T> {
   await refresh();
-  return raw(action, body, session?.access_token);
+  const result = await raw(action, body, session?.access_token);
+  if (action === "password") {
+    await setSession(null);
+    window.dispatchEvent(new Event("brotalk-session-expired"));
+  }
+  return result;
 }
 export async function authenticate(
   action: string,

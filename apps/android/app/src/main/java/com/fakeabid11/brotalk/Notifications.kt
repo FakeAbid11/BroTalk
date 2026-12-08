@@ -59,7 +59,7 @@ class PushService : FirebaseMessagingService() {
                 val isCall = data["type"] == "call"
                 if(isCall) {
                     val state=Api.call("snapshot") as org.json.JSONObject
-                    if(state.getJSONArray("calls").objects().none { it.text("id")==data["id"] && it.text("status")=="ringing" }) return@runCatching
+                    if(state.getJSONArray("calls").objects().none { it.text("id")==data["id"] && CallPolicy.canRing(it.text("status"),it.text("created_at")) }) return@runCatching
                 }
                 val open = Intent(this@PushService, MainActivity::class.java).putExtra("peer", data["peer"]).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
                 val pending = PendingIntent.getActivity(this@PushService, (data["id"] ?: "").hashCode(), open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)

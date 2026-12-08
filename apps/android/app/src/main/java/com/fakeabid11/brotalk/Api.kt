@@ -51,7 +51,9 @@ object Api {
                 save(refreshed.getJSONObject("session"))
             }
         }
-        return raw(action, body, session?.text("access_token"))
+        val result=raw(action, body, session?.text("access_token"))
+        if(action=="password")save(null)
+        return result
     }
     suspend fun auth(action: String, username: String, password: String, code: String) {
         val result = raw(action, obj("username" to username, "password" to password, "code" to code)) as JSONObject

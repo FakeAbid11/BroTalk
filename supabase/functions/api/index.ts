@@ -1,3 +1,4 @@
+import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.89.0";
 import { AccessToken, RoomServiceClient } from "npm:livekit-server-sdk@2.15.0";
 import { SignJWT, importPKCS8, decodeJwt } from "npm:jose@6.1.3";
@@ -309,7 +310,6 @@ Deno.serve(async (req) => {
         },
       );
       // Keep notification delivery alive after the API response without delaying chat.
-      // @ts-ignore Supabase Edge Runtime provides waitUntil.
       if (typeof EdgeRuntime !== "undefined")
         EdgeRuntime.waitUntil(
           job.catch(() => console.error("Notification delivery failed")),
