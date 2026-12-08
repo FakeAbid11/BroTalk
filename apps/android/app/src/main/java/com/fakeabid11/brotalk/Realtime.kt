@@ -18,12 +18,12 @@ object Realtime {
 
     fun events(): Flow<RealtimeEvent> = RealtimeConnection(
         session = {
-            val revision = Api.sessionRevision
-            val saved = Api.session
+            val session = Api.sessionSnapshot()
+            val saved = session.value
             val user = saved?.optJSONObject("user")?.text("id").orEmpty()
             val token = saved?.text("access_token").orEmpty()
-            if (user.isEmpty() || token.isEmpty() || revision != Api.sessionRevision) null
-            else RealtimeSession(user, revision, token)
+            if (user.isEmpty() || token.isEmpty()) null
+            else RealtimeSession(user, session.revision, token)
         },
         connect = { session ->
             val url = "${BuildConfig.SUPABASE_URL.replace("https://", "wss://")}/realtime/v1/websocket?apikey=${BuildConfig.SUPABASE_KEY}&vsn=1.0.0"
