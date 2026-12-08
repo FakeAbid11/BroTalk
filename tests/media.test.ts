@@ -155,7 +155,7 @@ test("both call roles use negotiated senders and keep idle screen receivers out 
   t.mock.method(devices, "getUserMedia", async (constraints?: MediaStreamConstraints) =>
     stream(constraints?.video ? localCamera : microphone));
   let answerSent = () => {};
-  t.mock.method(globalThis, "fetch", async (_url, init) => {
+  t.mock.method(globalThis, "fetch", async (_url: string | URL | Request, init?: RequestInit) => {
     const request = JSON.parse(init!.body as string);
     if (request.action === "signals")
       return Response.json([{ id: 1, payload: { type: "offer", sdp: "test-offer" } }]);
