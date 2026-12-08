@@ -1,6 +1,7 @@
 import { after, mock, test } from "node:test";
 import assert from "node:assert/strict";
-import { CallMedia, type MediaState } from "../apps/windows/src/media.ts";
+import { EventEmitter } from "node:events";
+import { CallMedia, type LiveKitModule, type MediaState } from "../apps/windows/src/media.ts";
 import type { Call } from "../packages/contracts/index.ts";
 
 class TestStream {
@@ -36,6 +37,7 @@ after(() => {
     else Reflect.deleteProperty(globalThis, key);
   }
 });
+
 const call: Call = {
   id: "call", caller: "me", callee: "friend", kind: "voice", status: "active", transport: "direct",
   created_at: "2026-12-08T00:00:00Z", updated_at: "2026-12-08T00:00:00Z",
@@ -46,6 +48,197 @@ function pending() {
   return { promise, resolve };
 }
 
+function fakeLiveKit(connectWait: Promise<void> = Promise.resolve()) {
+  class Audio extends EventEmitter {
+    isMuted = false;
+    source = "microphone";
+    readonly initialized: Promise<void>;
+    constructor(readonly mediaStreamTrack: MediaStreamTrack, _constraints?: unknown, readonly userProvided = true) {
+      super();
+      // Pinned SDK initializes raw.enabled asynchronously from its own mute flag.
+      this.initialized = Promise.resolve().then(() => { mediaStreamTrack.enabled = !this.isMuted; });
+    }
+    async mute() {
+      await this.initialized;
+      if (this.isMuted) return this;
+      this.isMuted = true;
+      this.mediaStreamTrack.enabled = false;
+      this.emit("muted");
+      return this;
+    }
+    async unmute() {
+      await this.initialized;
+      if (!this.isMuted) return this;
+      this.isMuted = false;
+      this.mediaStreamTrack.enabled = true;
+      this.emit("unmuted");
+      return this;
+    }
+    stop() { this.mediaStreamTrack.stop(); }
+  }
+  const rooms: Room[] = [];
+  let resolveCreated!: (room: Room) => void;
+  const created = new Promise<Room>((resolve) => { resolveCreated = resolve; });
+  class Room extends EventEmitter {
+    connected = false;
+    failNextPublish = false;
+    published: Audio[] = [];
+    attempts: Array<{ enabled: boolean; sdkMuted: boolean; prepared: boolean }> = [];
+    localParticipant = {
+      publishTrack: async (value: Audio | MediaStreamTrack, options: { source: string }) => {
+        assert.equal(this.connected, true, "must not publish into a connecting room");
+        if (options.source !== "microphone") return {};
+        if (this.failNextPublish) { this.failNextPublish = false; throw new Error("Publishing microphone failed"); }
+        const audio = value instanceof Audio ? value : new Audio(value);
+        await audio.initialized;
+        this.attempts.push({ enabled: audio.mediaStreamTrack.enabled, sdkMuted: audio.isMuted, prepared: value instanceof Audio });
+        this.published.push(audio);
+        this.emit("localTrackPublished", { track: audio, source: "microphone" });
+        return { track: audio, source: "microphone" };
+      },
+      unpublishTrack: async (value: Audio | MediaStreamTrack) => {
+        this.published = this.published.filter((audio) => audio !== value && audio.mediaStreamTrack !== value);
+      },
+    };
+    constructor(_options?: unknown) { super(); rooms.push(this); resolveCreated(this); }
+    async connect() { await connectWait; this.connected = true; }
+    async disconnect() { this.connected = false; }
+  }
+  const sdk = {
+    Room, LocalAudioTrack: Audio,
+    Track: { Source: { Microphone: "microphone", Camera: "camera", ScreenShare: "screen", ScreenShareAudio: "screen-audio" } },
+    TrackEvent: { Unmuted: "unmuted", Restarted: "restarted" },
+    RoomEvent: { TrackSubscribed: "trackSubscribed", TrackUnsubscribed: "trackUnsubscribed",
+      Reconnecting: "reconnecting", Reconnected: "reconnected", Disconnected: "disconnected", LocalTrackPublished: "localTrackPublished" },
+  } as unknown as LiveKitModule;
+  return { rooms, sdk, created };
+}
+
+test("mute before microphone permission resolves survives fallback SDK wrapping", async (t) => {
+  const permission = pending(), microphone = track("audio"), fake = fakeLiveKit();
+  t.mock.method(devices, "getUserMedia", () => permission.promise);
+  t.mock.method(globalThis, "fetch", async () => Response.json({ url: "wss://example.invalid", token: "test" }));
+  let state!: MediaState;
+  const media = new CallMedia({ ...call, transport: "livekit" }, "me", (next) => { state = next; }, async () => fake.sdk);
+  try {
+    const starting = media.start();
+    await media.toggleMute();
+    permission.resolve(stream(microphone));
+    await starting;
+    assert.equal(microphone.enabled, false);
+    assert.equal(state.muted, true);
+    assert.deepEqual(fake.rooms[0].attempts, [{ enabled: false, sdkMuted: true, prepared: true }]);
+    await media.toggleMute();
+    assert.equal(microphone.enabled, true);
+    assert.equal(state.muted, false);
+  } finally { media.stop(); }
+});
+
+test("muted fallback microphone replacement publishes silent SDK state and ignores stale events", async (t) => {
+  const first = track("audio"), second = track("audio"), fake = fakeLiveKit();
+  let capture = first;
+  t.mock.method(devices, "getUserMedia", async () => stream(capture));
+  t.mock.method(globalThis, "fetch", async () => Response.json({ url: "wss://example.invalid", token: "test" }));
+  const media = new CallMedia({ ...call, transport: "livekit" }, "me", () => {}, async () => fake.sdk);
+  try {
+    await media.start();
+    await media.toggleMute();
+    const room = fake.rooms[0], old = room.published[0];
+    capture = second;
+    await media.switchDevice("audioinput", "second");
+    assert.equal(first.readyState, "ended");
+    assert.equal(second.enabled, false);
+    assert.equal(room.published.length, 1);
+    assert.deepEqual(room.attempts[1], { enabled: false, sdkMuted: true, prepared: true });
+    room.emit("localTrackPublished", { track: old, source: "microphone" });
+    await media.toggleMute();
+    assert.equal(second.enabled, true, "old publication cannot replace the new microphone owner");
+    assert.equal(first.readyState, "ended");
+  } finally { media.stop(); }
+});
+
+test("reconnect reapplies mute even when SDK claims a reenabled track is already muted", async (t) => {
+  const microphone = track("audio"), fake = fakeLiveKit();
+  t.mock.method(devices, "getUserMedia", async () => stream(microphone));
+  t.mock.method(globalThis, "fetch", async () => Response.json({ url: "wss://example.invalid", token: "test" }));
+  let state!: MediaState;
+  const media = new CallMedia({ ...call, transport: "livekit" }, "me", (next) => { state = next; }, async () => fake.sdk);
+  try {
+    await media.start();
+    await media.toggleMute();
+    microphone.enabled = true;
+    fake.rooms[0].emit("reconnected");
+    assert.equal(microphone.enabled, false, "event must close capture before awaiting SDK work");
+    // Joining a subsequent request also drains the event's serialized reconciliation.
+    await media.toggleMute();
+    await media.toggleMute();
+    assert.equal(microphone.enabled, false);
+    assert.equal(state.muted, true);
+  } finally { media.stop(); }
+});
+
+test("changing microphone while fallback connects publishes only the latest capture once", { timeout: 3000 }, async (t) => {
+  let resolveConnect!: () => void;
+  const connection = new Promise<void>((resolve) => { resolveConnect = resolve; });
+  const first = track("audio"), second = track("audio"), fake = fakeLiveKit(connection);
+  let capture = first;
+  t.mock.method(devices, "getUserMedia", async () => stream(capture));
+  t.mock.method(globalThis, "fetch", async () => Response.json({ url: "wss://example.invalid", token: "test" }));
+  const media = new CallMedia({ ...call, transport: "livekit" }, "me", () => {}, async () => fake.sdk);
+  try {
+    await media.toggleMute();
+    const starting = media.start();
+    await fake.created;
+    capture = second;
+    await media.switchDevice("audioinput", "second");
+    assert.equal(fake.rooms[0].attempts.length, 0);
+    resolveConnect();
+    await starting;
+    assert.equal(first.readyState, "ended");
+    assert.equal(fake.rooms[0].attempts.length, 1);
+    assert.equal(fake.rooms[0].published[0].mediaStreamTrack, second);
+    assert.equal(second.enabled, false);
+  } finally { resolveConnect(); media.stop(); }
+});
+
+test("late fallback connection after hangup cannot publish microphone audio", { timeout: 3000 }, async (t) => {
+  let resolveConnect!: () => void;
+  const connection = new Promise<void>((resolve) => { resolveConnect = resolve; });
+  const microphone = track("audio"), fake = fakeLiveKit(connection);
+  t.mock.method(devices, "getUserMedia", async () => stream(microphone));
+  t.mock.method(globalThis, "fetch", async () => Response.json({ url: "wss://example.invalid", token: "test" }));
+  const media = new CallMedia({ ...call, transport: "livekit" }, "me", () => {}, async () => fake.sdk);
+  const starting = media.start();
+  await fake.created;
+  media.stop();
+  resolveConnect();
+  await starting;
+  assert.equal(microphone.readyState, "ended");
+  assert.equal(fake.rooms[0].attempts.length, 0);
+});
+
+test("failed microphone replacement retains the previous input for an explicit unmute retry", async (t) => {
+  const first = track("audio"), second = track("audio"), fake = fakeLiveKit();
+  let capture = first;
+  t.mock.method(devices, "getUserMedia", async () => stream(capture));
+  t.mock.method(globalThis, "fetch", async () => Response.json({ url: "wss://example.invalid", token: "test" }));
+  let state!: MediaState;
+  const media = new CallMedia({ ...call, transport: "livekit" }, "me", (next) => { state = next; }, async () => fake.sdk);
+  try {
+    await media.start();
+    capture = second;
+    fake.rooms[0].failNextPublish = true;
+    await assert.rejects(media.switchDevice("audioinput", "second"), /Publishing microphone failed/);
+    assert.equal(first.readyState, "live");
+    assert.equal(first.enabled, false);
+    assert.equal(second.readyState, "ended");
+    assert.equal(state.muted, true);
+    await media.toggleMute();
+    assert.equal(first.enabled, true);
+    assert.equal(state.muted, false);
+    assert.equal(state.microphone.available, true);
+  } finally { media.stop(); }
+});
 test("hanging up while microphone permission is pending releases the eventual capture", async (t) => {
   const permission = pending(), microphone = track("audio");
   t.mock.method(devices, "getUserMedia", () => permission.promise);
@@ -159,6 +352,7 @@ test("both call roles use negotiated senders and keep idle screen receivers out 
     const request = JSON.parse(init!.body as string);
     if (request.action === "signals")
       return Response.json([{ id: 1, payload: { type: "offer", sdp: "test-offer" } }]);
+    if (request.action === "call_token") return Response.json({ url: "wss://example.invalid", token: "test" });
     if (request.action === "signal" && request.body.payload.type === "answer") answerSent();
     return Response.json(null);
   });
@@ -168,7 +362,8 @@ test("both call roles use negotiated senders and keep idle screen receivers out 
     localCamera = track("video");
     let state!: MediaState;
     const videoCall = { ...call, kind: "video" as const };
-    const media = new CallMedia(videoCall, me, (next) => { state = next; });
+    const fake = fakeLiveKit();
+    const media = new CallMedia(videoCall, me, (next) => { state = next; }, async () => fake.sdk);
     const answered = new Promise<void>((resolve) => { answerSent = resolve; });
     try {
       await media.start();
@@ -200,6 +395,12 @@ test("both call roles use negotiated senders and keep idle screen receivers out 
       await media.update({ ...call, [remoteFlag]: false });
       assert.equal(state.receivingScreen, false, "stopping restores the camera even if the receiver remains");
       assert.deepEqual(state.remote.getVideoTracks(), [camera]);
+      await media.toggleMute();
+      assert.equal(microphone.enabled, false, "direct mute must disable the outgoing microphone");
+      await media.update({ ...videoCall, transport: "livekit" });
+      assert.equal(microphone.enabled, false, "switching to fallback must preserve mute");
+      assert.equal(state.muted, true);
+      assert.deepEqual(fake.rooms[0].attempts, [{ enabled: false, sdkMuted: true, prepared: true }]);
     } finally {
       media.stop();
     }

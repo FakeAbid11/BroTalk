@@ -1,6 +1,6 @@
 # Verification record
 
-GitHub Actions [run 48063085180](https://github.com/FakeAbid11/BroTalk/actions/runs/48063085180) passed for v0.1.2 on main commit `0916a717fd0c5bbaf49a237476ea6c7283e7ba5f`: contract and media tests, hosted-service configuration checks, frontend compilation, database permission tests, backend type checking, Windows Rust checks and installer packaging, and Android unit tests, lint, and signed APK packaging.
+GitHub Actions [run 48072910642](https://github.com/FakeAbid11/BroTalk/actions/runs/48072910642) passed for v0.1.3 on main commit `9e7cfe3805678901cb652bbc451d42b34171db99`: contract and media tests, hosted-service configuration checks, frontend compilation, database permission tests, backend type checking, Windows Rust checks and installer packaging, and Android unit tests, lint, and signed APK packaging. [Backend deployment 48073793287](https://github.com/FakeAbid11/BroTalk/actions/runs/48073793287) passed for the same commit. Each release's published notes link its own final build and deployment evidence.
 
 Backend deployment is verified separately by its workflow, including anonymous-access rejection, invalid-invitation rejection, and disabled public signup. The release workflow requires successful build and deployment runs for the exact release commit.
 
@@ -8,8 +8,13 @@ The owner installed v0.1.0 on Windows and Android, created accounts, and connect
 
 Required device checks:
 
+- The owner reports Android v0.1.3 showing the muted icon/Unmute button while the laptop still hears speech during an established direct call without screen sharing. v0.1.4 adds capture-level mute and verified track state; the exact cause on the owner's phone has not been independently reproduced.
+- Install v0.1.4 on both platforms. Use headphones or separate rooms to distinguish transmitted speech from sound picked up by the other device. In both call directions, mute after connecting and verify the other device cannot hear speech while incoming audio still plays. Unmute and verify speech returns. Repeat with direct and fallback calls.
+- Mute while connecting or granting microphone access, change the Windows microphone while muted, and force connection recovery/direct-to-fallback. Audio must remain silent until an explicit successful unmute. Check repeated toggles and hang-up during a pending microphone change.
+- Check pending labels, retryable unmute failures, and immediate local shutdown if outgoing audio cannot safely be muted. Automated tests simulate failures; physical tests must establish actual audibility.
+- Test screen sharing while muted and after unmute: Android's combined microphone/device-audio channel mutes together; Windows separately shared audio continues while its microphone is muted.
 - The owner reported v0.1.2 staying on "Waiting for an answer" after a phone-originated call was accepted on the laptop, with no audio, and no incoming call alert while the phone app was open. v0.1.3 addresses the confirmed synchronization gaps; the exact device-side realtime failure was not logged.
-- Install Android v0.1.3 over the existing app. Call from phone to laptop and verify acceptance moves to connecting and then working audio/video; reverse the direction and verify the incoming Accept/Decline screen, ringtone, and vibration.
+- Install Android v0.1.4 over the existing app. Call from phone to laptop and verify acceptance moves to connecting and then working audio/video; reverse the direction and verify the incoming Accept/Decline screen, ringtone, and vibration.
 - Repeat with missed/reconnecting live updates and Wi-Fi/mobile-data transitions. Check ringing updates within one two-second poll plus request latency and idle incoming-call discovery within one five-second poll plus request latency on a healthy API connection.
 - Check ringtone/vibration in normal, vibrate, silent, and Do Not Disturb modes, changing the mode during ringing. Test with Android notification permission denied.
 - Accept, decline, cancel from the caller, expire unanswered, minimize, background/return, and tap a notification while already open. Check sound stops, does not duplicate/restart after successful actions, and background notifications expire at the call deadline.
