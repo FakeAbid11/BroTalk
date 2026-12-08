@@ -1,12 +1,20 @@
-import type { Call, Signal } from '../../../packages/contracts';
-import { api } from './api';
+import type { Call, Signal } from "../../../packages/contracts";
+import { api } from "./api";
 
-export type MediaState = { local: MediaStream; remote: MediaStream; screen: MediaStream; status: string; muted: boolean; camera: boolean; sharing: boolean };
+export type MediaState = {
+  local: MediaStream;
+  remote: MediaStream;
+  screen: MediaStream;
+  status: string;
+  muted: boolean;
+  camera: boolean;
+  sharing: boolean;
+};
 export class CallMedia {
   private call: Call;
   private me: string;
   private pc?: RTCPeerConnection;
-  private room?: import('livekit-client').Room;
+  private room?: import("livekit-client").Room;
   private local = new MediaStream();
   private remote = new MediaStream();
   private screen = new MediaStream();
@@ -21,111 +29,402 @@ export class CallMedia {
   private onState: (state: MediaState) => void;
   private muted = false;
   private camera = false;
-  private status = 'Connecting directly…';
-  constructor(call:Call,me:string,onState:(s:MediaState)=>void) {this.call=call;this.me=me;this.onState=onState;}
-  private emit(){if(!this.stopped)this.onState({local:this.local,remote:this.remote,screen:this.screen,status:this.status,muted:this.muted,camera:this.camera,sharing:!!this.capture});}
+  private status = "Connecting directly…";
+  constructor(call: Call, me: string, onState: (s: MediaState) => void) {
+    this.call = call;
+    this.me = me;
+    this.onState = onState;
+  }
+  private emit() {
+    if (!this.stopped)
+      this.onState({
+        local: this.local,
+        remote: this.remote,
+        screen: this.screen,
+        status: this.status,
+        muted: this.muted,
+        camera: this.camera,
+        sharing: !!this.capture,
+      });
+  }
   async start() {
     try {
-      const audio=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true},video:false});
-      if(this.stopped){audio.getTracks().forEach(t=>t.stop());return;}
-      audio.getTracks().forEach(t=>this.local.addTrack(t));
-      if(this.call.kind==='video') await this.enableCamera(true);
-      if(this.call.transport==='livekit') {await this.fallback();return;}
-      this.pc=new RTCPeerConnection({iceServers:[{urls:'stun:stun.cloudflare.com:3478'},{urls:'stun:stun.l.google.com:19302'}]});
-      const streams=[this.local,this.local,new MediaStream(),new MediaStream()];
-      const kinds=['audio','video','video','audio'] as const;
-      this.transceivers=kinds.map((kind,i)=>this.pc!.addTransceiver((i===0?this.local.getAudioTracks()[0]:i===1?this.local.getVideoTracks()[0]:undefined)||kind,{direction:'sendrecv',streams:[streams[i]]}));
-      this.pc.onicecandidate=e=>{if(e.candidate)void this.signal({type:'ice',candidate:e.candidate.toJSON()}).catch(()=>{});};
-      this.pc.ontrack=e=>{
-        const target=e.transceiver.mid==='2'?this.screen:this.remote;
-        const add=()=>{if(!target.getTrackById(e.track.id))target.addTrack(e.track);this.emit();};
-        const remove=()=>{target.removeTrack(e.track);this.emit();};
-        e.track.onunmute=add; e.track.onmute=remove; e.track.onended=remove;
-        if(!e.track.muted)add();
-      };
-      this.pc.onconnectionstatechange=()=>{
-        if(this.pc?.connectionState==='connected'){clearTimeout(this.fallbackTimer);this.status='Connected directly';this.emit();}
-        if(['failed','disconnected'].includes(this.pc?.connectionState||'')){this.status='Reconnecting…';this.emit();this.scheduleFallback(7000);}
-      };
-      if(this.call.caller===this.me) {const offer=await this.pc.createOffer();await this.pc.setLocalDescription(offer);await this.signal({type:'offer',sdp:offer.sdp});}
-      this.readSignals();this.scheduleFallback(14000);this.emit();
-    } catch(e){this.status=e instanceof Error?e.message:'Media could not start';this.emit();await api('call_end',{id:this.call.id}).catch(()=>{});this.stop();}
-  }
-  private async signal(payload:Record<string,unknown>){await api('signal',{id:this.call.id,payload});}
-  private scheduleFallback(ms:number){clearTimeout(this.fallbackTimer);this.fallbackTimer=setTimeout(()=>{if(!this.stopped&&this.pc?.connectionState!=='connected')void api<Call>('call_fallback',{id:this.call.id}).then(c=>this.update(c)).catch(e=>{this.status=e.message;this.emit();});},ms);}
-  private async readSignals(){
-    if(this.stopped||this.room||this.switching)return;
-    try {
-      const signals=await api<Signal[]>('signals',{id:this.call.id,after:this.cursor});
-      for(const s of signals){
-        if(this.stopped||!this.pc)return;
-        const p=s.payload;
-        if(p.type==='offer'&&this.call.caller!==this.me){await this.pc.setRemoteDescription({type:'offer',sdp:p.sdp});const answer=await this.pc.createAnswer();await this.pc.setLocalDescription(answer);await this.signal({type:'answer',sdp:answer.sdp});}
-        else if(p.type==='answer'&&this.pc.signalingState==='have-local-offer')await this.pc.setRemoteDescription({type:'answer',sdp:p.sdp});
-        else if(p.type==='ice'&&p.candidate){if(this.pc.remoteDescription)await this.pc.addIceCandidate(p.candidate);else this.queue.push(p.candidate);}
-        if(this.pc.remoteDescription){for(const ice of this.queue.splice(0))await this.pc.addIceCandidate(ice);}
-        this.cursor=s.id;
-      }
-    } catch { /* Retry transient signaling failures without restarting capture. */ }
-    if(!this.stopped&&!this.room)this.poll=setTimeout(()=>void this.readSignals(),1400);
-  }
-  async update(call:Call){this.call=call;if(call.status!=='active'){this.stop();return;}if(call.transport==='livekit'&&!this.room&&!this.switching)await this.fallback();}
-  private async fallback(){
-    if(this.stopped||this.switching)return;this.switching=true;clearTimeout(this.poll);clearTimeout(this.fallbackTimer);this.pc?.close();this.pc=undefined;
-    this.remote.getTracks().forEach(t=>this.remote.removeTrack(t));this.screen.getTracks().forEach(t=>this.screen.removeTrack(t));this.status='Connecting through fallback…';this.emit();
-    try {
-      const sdk=await import('livekit-client');const credentials=await api<{url:string;token:string}>('call_token',{id:this.call.id});
-      if(this.stopped)return;
-      const room=new sdk.Room({adaptiveStream:true,dynacast:true});this.room=room;
-      room.on(sdk.RoomEvent.TrackSubscribed,(track,publication)=>{
-        const target=publication.source===sdk.Track.Source.ScreenShare?this.screen:this.remote;
-        target.addTrack(track.mediaStreamTrack);this.emit();
+      const audio = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+        video: false,
       });
-      room.on(sdk.RoomEvent.TrackUnsubscribed,track=>{for(const s of [this.remote,this.screen])s.getTracks().filter(t=>t.id===track.mediaStreamTrack.id).forEach(t=>s.removeTrack(t));this.emit();});
-      room.on(sdk.RoomEvent.Reconnecting,()=>{this.status='Reconnecting fallback…';this.emit();});
-      room.on(sdk.RoomEvent.Reconnected,()=>{this.status='Connected through fallback';this.emit();});
-      room.on(sdk.RoomEvent.Disconnected,()=>{if(!this.stopped){this.status='Call disconnected';this.emit();void api('call_end',{id:this.call.id}).catch(()=>{});}});
-      await room.connect(credentials.url,credentials.token);
-      if(this.stopped){await room.disconnect();return;}
-      for(const track of this.local.getTracks())await room.localParticipant.publishTrack(track,{source:track.kind==='audio'?sdk.Track.Source.Microphone:sdk.Track.Source.Camera});
-      if(this.capture)await this.publishScreen();
-      this.status='Connected through fallback';this.emit();
-    } catch(e){this.status=`Fallback unavailable: ${e instanceof Error?e.message:'connection failed'}`;this.emit();await api('call_end',{id:this.call.id}).catch(()=>{});}
-    finally{this.switching=false;}
-  }
-  toggleMute(){this.muted=!this.muted;this.local.getAudioTracks().forEach(t=>t.enabled=!this.muted);this.emit();}
-  async enableCamera(enabled:boolean){
-    if(enabled&&!this.local.getVideoTracks().length){
-      const stream=await navigator.mediaDevices.getUserMedia({video:{width:{ideal:1280},height:{ideal:720},frameRate:{ideal:30}},audio:false});
-      if(this.stopped){stream.getTracks().forEach(t=>t.stop());return;}
-      const track=stream.getVideoTracks()[0];this.local.addTrack(track);
-      if(this.pc)await this.transceivers[1].sender.replaceTrack(track);
-      if(this.room){const sdk=await import('livekit-client');await this.room.localParticipant.publishTrack(track,{source:sdk.Track.Source.Camera});}
+      if (this.stopped) {
+        audio.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      audio.getTracks().forEach((t) => this.local.addTrack(t));
+      if (this.call.kind === "video") await this.enableCamera(true);
+      if (this.call.transport === "livekit") {
+        await this.fallback();
+        return;
+      }
+      this.pc = new RTCPeerConnection({
+        iceServers: [
+          { urls: "stun:stun.cloudflare.com:3478" },
+          { urls: "stun:stun.l.google.com:19302" },
+        ],
+      });
+      const streams = [
+        this.local,
+        this.local,
+        new MediaStream(),
+        new MediaStream(),
+      ];
+      const kinds = ["audio", "video", "video", "audio"] as const;
+      this.transceivers = kinds.map((kind, i) =>
+        this.pc!.addTransceiver(
+          (i === 0
+            ? this.local.getAudioTracks()[0]
+            : i === 1
+              ? this.local.getVideoTracks()[0]
+              : undefined) || kind,
+          { direction: "sendrecv", streams: [streams[i]] },
+        ),
+      );
+      this.pc.onicecandidate = (e) => {
+        if (e.candidate)
+          void this.signal({
+            type: "ice",
+            candidate: e.candidate.toJSON(),
+          }).catch(() => {});
+      };
+      this.pc.ontrack = (e) => {
+        const target = e.transceiver.mid === "2" ? this.screen : this.remote;
+        const add = () => {
+          if (!target.getTrackById(e.track.id)) target.addTrack(e.track);
+          this.emit();
+        };
+        const remove = () => {
+          target.removeTrack(e.track);
+          this.emit();
+        };
+        e.track.onunmute = add;
+        e.track.onmute = remove;
+        e.track.onended = remove;
+        if (!e.track.muted) add();
+      };
+      this.pc.onconnectionstatechange = () => {
+        if (this.pc?.connectionState === "connected") {
+          clearTimeout(this.fallbackTimer);
+          this.status = "Connected directly";
+          this.emit();
+        }
+        if (
+          ["failed", "disconnected"].includes(this.pc?.connectionState || "")
+        ) {
+          this.status = "Reconnecting…";
+          this.emit();
+          this.scheduleFallback(7000);
+        }
+      };
+      if (this.call.caller === this.me) {
+        const offer = await this.pc.createOffer();
+        await this.pc.setLocalDescription(offer);
+        await this.signal({ type: "offer", sdp: offer.sdp });
+      }
+      this.readSignals();
+      this.scheduleFallback(14000);
+      this.emit();
+    } catch (e) {
+      this.status = e instanceof Error ? e.message : "Media could not start";
+      this.emit();
+      await api("call_end", { id: this.call.id }).catch(() => {});
+      this.stop();
     }
-    this.camera=enabled;this.local.getVideoTracks().forEach(t=>t.enabled=enabled);this.emit();
   }
-  async share(quality:string,fps:number){
-    if(this.capture){await this.stopShare();return;}
-    const resolution=quality==='720p'?1280:quality==='1080p'||quality==='Auto'?1920:3840;
-    const stream=await navigator.mediaDevices.getDisplayMedia({video:{width:{ideal:resolution},frameRate:{ideal:fps,max:fps}},audio:true});
-    if(this.stopped){stream.getTracks().forEach(t=>t.stop());return;}
-    this.capture=stream;const video=stream.getVideoTracks()[0];video.contentHint='detail';video.onended=()=>void this.stopShare();
-    if(this.pc){
+  private async signal(payload: Record<string, unknown>) {
+    await api("signal", { id: this.call.id, payload });
+  }
+  private scheduleFallback(ms: number) {
+    clearTimeout(this.fallbackTimer);
+    this.fallbackTimer = setTimeout(() => {
+      if (!this.stopped && this.pc?.connectionState !== "connected")
+        void api<Call>("call_fallback", { id: this.call.id })
+          .then((c) => this.update(c))
+          .catch((e) => {
+            this.status = e.message;
+            this.emit();
+          });
+    }, ms);
+  }
+  private async readSignals() {
+    if (this.stopped || this.room || this.switching) return;
+    try {
+      const signals = await api<Signal[]>("signals", {
+        id: this.call.id,
+        after: this.cursor,
+      });
+      for (const s of signals) {
+        if (this.stopped || !this.pc) return;
+        const p = s.payload;
+        if (p.type === "offer" && this.call.caller !== this.me) {
+          await this.pc.setRemoteDescription({ type: "offer", sdp: p.sdp });
+          const answer = await this.pc.createAnswer();
+          await this.pc.setLocalDescription(answer);
+          await this.signal({ type: "answer", sdp: answer.sdp });
+        } else if (
+          p.type === "answer" &&
+          this.pc.signalingState === "have-local-offer"
+        )
+          await this.pc.setRemoteDescription({ type: "answer", sdp: p.sdp });
+        else if (p.type === "ice" && p.candidate) {
+          if (this.pc.remoteDescription)
+            await this.pc.addIceCandidate(p.candidate);
+          else this.queue.push(p.candidate);
+        }
+        if (this.pc.remoteDescription) {
+          for (const ice of this.queue.splice(0))
+            await this.pc.addIceCandidate(ice);
+        }
+        this.cursor = s.id;
+      }
+    } catch {
+      /* Retry transient signaling failures without restarting capture. */
+    }
+    if (!this.stopped && !this.room)
+      this.poll = setTimeout(() => void this.readSignals(), 1400);
+  }
+  async update(call: Call) {
+    this.call = call;
+    if (call.status !== "active") {
+      this.stop();
+      return;
+    }
+    if (call.transport === "livekit" && !this.room && !this.switching)
+      await this.fallback();
+  }
+  private async fallback() {
+    if (this.stopped || this.switching) return;
+    this.switching = true;
+    clearTimeout(this.poll);
+    clearTimeout(this.fallbackTimer);
+    this.pc?.close();
+    this.pc = undefined;
+    this.remote.getTracks().forEach((t) => this.remote.removeTrack(t));
+    this.screen.getTracks().forEach((t) => this.screen.removeTrack(t));
+    this.status = "Connecting through fallback…";
+    this.emit();
+    try {
+      const sdk = await import("livekit-client");
+      const credentials = await api<{ url: string; token: string }>(
+        "call_token",
+        { id: this.call.id },
+      );
+      if (this.stopped) return;
+      const room = new sdk.Room({ adaptiveStream: true, dynacast: true });
+      this.room = room;
+      room.on(sdk.RoomEvent.TrackSubscribed, (track, publication) => {
+        const target =
+          publication.source === sdk.Track.Source.ScreenShare
+            ? this.screen
+            : this.remote;
+        target.addTrack(track.mediaStreamTrack);
+        this.emit();
+      });
+      room.on(sdk.RoomEvent.TrackUnsubscribed, (track) => {
+        for (const s of [this.remote, this.screen])
+          s.getTracks()
+            .filter((t) => t.id === track.mediaStreamTrack.id)
+            .forEach((t) => s.removeTrack(t));
+        this.emit();
+      });
+      room.on(sdk.RoomEvent.Reconnecting, () => {
+        this.status = "Reconnecting fallback…";
+        this.emit();
+      });
+      room.on(sdk.RoomEvent.Reconnected, () => {
+        this.status = "Connected through fallback";
+        this.emit();
+      });
+      room.on(sdk.RoomEvent.Disconnected, () => {
+        if (!this.stopped) {
+          this.status = "Call disconnected";
+          this.emit();
+          void api("call_end", { id: this.call.id }).catch(() => {});
+        }
+      });
+      await room.connect(credentials.url, credentials.token);
+      if (this.stopped) {
+        await room.disconnect();
+        return;
+      }
+      for (const track of this.local.getTracks())
+        await room.localParticipant.publishTrack(track, {
+          source:
+            track.kind === "audio"
+              ? sdk.Track.Source.Microphone
+              : sdk.Track.Source.Camera,
+        });
+      if (this.capture) await this.publishScreen();
+      this.status = "Connected through fallback";
+      this.emit();
+    } catch (e) {
+      this.status = `Fallback unavailable: ${e instanceof Error ? e.message : "connection failed"}`;
+      this.emit();
+      await api("call_end", { id: this.call.id }).catch(() => {});
+    } finally {
+      this.switching = false;
+    }
+  }
+  toggleMute() {
+    this.muted = !this.muted;
+    this.local.getAudioTracks().forEach((t) => (t.enabled = !this.muted));
+    this.emit();
+  }
+  async enableCamera(enabled: boolean) {
+    if (enabled && !this.local.getVideoTracks().length) {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+          frameRate: { ideal: 30 },
+        },
+        audio: false,
+      });
+      if (this.stopped) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      const track = stream.getVideoTracks()[0];
+      this.local.addTrack(track);
+      if (this.pc) await this.transceivers[1].sender.replaceTrack(track);
+      if (this.room) {
+        const sdk = await import("livekit-client");
+        await this.room.localParticipant.publishTrack(track, {
+          source: sdk.Track.Source.Camera,
+        });
+      }
+    }
+    this.camera = enabled;
+    this.local.getVideoTracks().forEach((t) => (t.enabled = enabled));
+    this.emit();
+  }
+  async share(quality: string, fps: number) {
+    if (this.capture) {
+      await this.stopShare();
+      return;
+    }
+    const resolution =
+      quality === "720p"
+        ? 1280
+        : quality === "1080p" || quality === "Auto"
+          ? 1920
+          : 3840;
+    const stream = await navigator.mediaDevices.getDisplayMedia({
+      video: {
+        width: { ideal: resolution },
+        frameRate: { ideal: fps, max: fps },
+      },
+      audio: true,
+    });
+    if (this.stopped) {
+      stream.getTracks().forEach((t) => t.stop());
+      return;
+    }
+    this.capture = stream;
+    const video = stream.getVideoTracks()[0];
+    video.contentHint = "detail";
+    video.onended = () => void this.stopShare();
+    if (this.pc) {
       await this.transceivers[2].sender.replaceTrack(video);
-      const params=this.transceivers[2].sender.getParameters();if(params.encodings.length){params.encodings[0].maxBitrate=resolution===3840?16000000:resolution===1920?8000000:3000000;await this.transceivers[2].sender.setParameters(params);}
-      if(stream.getAudioTracks()[0])await this.transceivers[3].sender.replaceTrack(stream.getAudioTracks()[0]);
+      const params = this.transceivers[2].sender.getParameters();
+      if (params.encodings.length) {
+        params.encodings[0].maxBitrate =
+          resolution === 3840
+            ? 16000000
+            : resolution === 1920
+              ? 8000000
+              : 3000000;
+        await this.transceivers[2].sender.setParameters(params);
+      }
+      if (stream.getAudioTracks()[0])
+        await this.transceivers[3].sender.replaceTrack(
+          stream.getAudioTracks()[0],
+        );
     }
-    if(this.room)await this.publishScreen();await api('call_media',{id:this.call.id,sharing:true});this.emit();
+    if (this.room) await this.publishScreen();
+    await api("call_media", { id: this.call.id, sharing: true });
+    this.emit();
   }
-  private async publishScreen(){const sdk=await import('livekit-client');if(!this.capture||!this.room)return;for(const track of this.capture.getTracks())await this.room.localParticipant.publishTrack(track,{source:track.kind==='video'?sdk.Track.Source.ScreenShare:sdk.Track.Source.ScreenShareAudio,simulcast:false,videoEncoding:{maxBitrate:12000000,maxFramerate:60}});}
-  async stopShare(){const stream=this.capture;this.capture=undefined;if(this.pc){await this.transceivers[2].sender.replaceTrack(null);await this.transceivers[3].sender.replaceTrack(null);}for(const t of stream?.getTracks()||[]){if(this.room)await this.room.localParticipant.unpublishTrack(t);t.stop();}await api('call_media',{id:this.call.id,sharing:false}).catch(()=>{});this.emit();}
-  async switchDevice(kind:'audioinput'|'videoinput',deviceId:string){
-    const stream=await navigator.mediaDevices.getUserMedia(kind==='audioinput'?{audio:{deviceId:{exact:deviceId}},video:false}:{audio:false,video:{deviceId:{exact:deviceId}}});
-    const track=stream.getTracks()[0];if(this.stopped){track.stop();return;}
-    const old=this.local.getTracks().find(t=>t.kind===track.kind);if(old){if(this.room)await this.room.localParticipant.unpublishTrack(old);this.local.removeTrack(old);old.stop();}
-    this.local.addTrack(track);track.enabled=track.kind==='audio'?!this.muted:this.camera;
-    if(this.pc)await this.transceivers[track.kind==='audio'?0:1].sender.replaceTrack(track);
-    if(this.room){const sdk=await import('livekit-client');await this.room.localParticipant.publishTrack(track,{source:track.kind==='audio'?sdk.Track.Source.Microphone:sdk.Track.Source.Camera});}this.emit();
+  private async publishScreen() {
+    const sdk = await import("livekit-client");
+    if (!this.capture || !this.room) return;
+    for (const track of this.capture.getTracks())
+      await this.room.localParticipant.publishTrack(track, {
+        source:
+          track.kind === "video"
+            ? sdk.Track.Source.ScreenShare
+            : sdk.Track.Source.ScreenShareAudio,
+        simulcast: false,
+        videoEncoding: { maxBitrate: 12000000, maxFramerate: 60 },
+      });
   }
-  stop(){this.stopped=true;clearTimeout(this.poll);clearTimeout(this.fallbackTimer);this.pc?.close();void this.room?.disconnect();for(const s of [this.local,this.remote,this.screen,this.capture])s?.getTracks().forEach(t=>t.stop());}
+  async stopShare() {
+    const stream = this.capture;
+    this.capture = undefined;
+    if (this.pc) {
+      await this.transceivers[2].sender.replaceTrack(null);
+      await this.transceivers[3].sender.replaceTrack(null);
+    }
+    for (const t of stream?.getTracks() || []) {
+      if (this.room) await this.room.localParticipant.unpublishTrack(t);
+      t.stop();
+    }
+    await api("call_media", { id: this.call.id, sharing: false }).catch(
+      () => {},
+    );
+    this.emit();
+  }
+  async switchDevice(kind: "audioinput" | "videoinput", deviceId: string) {
+    const stream = await navigator.mediaDevices.getUserMedia(
+      kind === "audioinput"
+        ? { audio: { deviceId: { exact: deviceId } }, video: false }
+        : { audio: false, video: { deviceId: { exact: deviceId } } },
+    );
+    const track = stream.getTracks()[0];
+    if (this.stopped) {
+      track.stop();
+      return;
+    }
+    const old = this.local.getTracks().find((t) => t.kind === track.kind);
+    if (old) {
+      if (this.room) await this.room.localParticipant.unpublishTrack(old);
+      this.local.removeTrack(old);
+      old.stop();
+    }
+    this.local.addTrack(track);
+    track.enabled = track.kind === "audio" ? !this.muted : this.camera;
+    if (this.pc)
+      await this.transceivers[
+        track.kind === "audio" ? 0 : 1
+      ].sender.replaceTrack(track);
+    if (this.room) {
+      const sdk = await import("livekit-client");
+      await this.room.localParticipant.publishTrack(track, {
+        source:
+          track.kind === "audio"
+            ? sdk.Track.Source.Microphone
+            : sdk.Track.Source.Camera,
+      });
+    }
+    this.emit();
+  }
+  stop() {
+    this.stopped = true;
+    clearTimeout(this.poll);
+    clearTimeout(this.fallbackTimer);
+    this.pc?.close();
+    void this.room?.disconnect();
+    for (const s of [this.local, this.remote, this.screen, this.capture])
+      s?.getTracks().forEach((t) => t.stop());
+  }
 }

@@ -1,25 +1,84 @@
-import { readFileSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
-const ref=process.env.SUPABASE_PROJECT_REF;
-const access=process.env.SUPABASE_ACCESS_TOKEN;
-if(!ref||!access)throw new Error('Supabase deployment configuration is incomplete');
-async function management(path,method='GET',body){
- const r=await fetch(`https://api.supabase.com/v1/projects/${ref}/${path}`,{method,headers:{Authorization:`Bearer ${access}`,'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});
- if(!r.ok)throw new Error(`Supabase ${path} failed (${r.status}); inspect project-scoped token permissions`);
- return r.status===204?null:r.json();
+import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+const ref = process.env.SUPABASE_PROJECT_REF;
+const access = process.env.SUPABASE_ACCESS_TOKEN;
+if (!ref || !access)
+  throw new Error("Supabase deployment configuration is incomplete");
+async function management(path, method = "GET", body) {
+  const r = await fetch(`https://api.supabase.com/v1/projects/${ref}/${path}`, {
+    method,
+    headers: {
+      Authorization: `Bearer ${access}`,
+      "Content-Type": "application/json",
+    },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+  if (!r.ok)
+    throw new Error(
+      `Supabase ${path} failed (${r.status}); inspect project-scoped token permissions`,
+    );
+  return r.status === 204 ? null : r.json();
 }
 // Disable public registration before creating any application objects.
-await management('config/auth','PATCH',{disable_signup:true,external_anonymous_users_enabled:false,external_phone_enabled:false,password_min_length:10});
-const linked=spawnSync('supabase',['link','--project-ref',ref],{stdio:'pipe',encoding:'utf8',shell:process.platform==='win32'});
-if(linked.status!==0)throw new Error('Could not link Supabase project. Check project reference, DB password, and deployment-token permissions.');
-const pushed=spawnSync('supabase',['db','push','--yes'],{stdio:'pipe',encoding:'utf8',shell:process.platform==='win32'});
-if(pushed.status!==0){console.error(pushed.stdout?.replaceAll(process.env.SUPABASE_DB_PASSWORD||'__none__','[redacted]'));throw new Error('Database migration failed');}
-const secrets=['LIVEKIT_URL','LIVEKIT_API_KEY','LIVEKIT_API_SECRET','FIREBASE_SERVICE_ACCOUNT_JSON','OWNER_SETUP_CODE'].map(name=>({name,value:process.env[name]}));
-if(secrets.some(s=>!s.value))throw new Error('Backend service secrets missing');
-await management('secrets','POST',secrets);
-const deployed=spawnSync('supabase',['functions','deploy','api','--project-ref',ref,'--no-verify-jwt'],{stdio:'pipe',encoding:'utf8',shell:process.platform==='win32'});
-if(deployed.status!==0){console.error(deployed.stderr);throw new Error('Edge Function deployment failed');}
-const apiUrl=`${process.env.SUPABASE_URL}/functions/v1/api`;
-const health=await fetch(apiUrl,{method:'POST',headers:{apikey:process.env.SUPABASE_PUBLISHABLE_KEY,'Content-Type':'application/json'},body:JSON.stringify({action:'snapshot'})});
-if(health.status!==401)throw new Error(`Backend health check returned ${health.status}, expected 401`);
-console.log('Backend deployed; authentication guard verified.');
+await management("config/auth", "PATCH", {
+  disable_signup: true,
+  external_anonymous_users_enabled: false,
+  external_phone_enabled: false,
+  password_min_length: 10,
+});
+const linked = spawnSync("supabase", ["link", "--project-ref", ref], {
+  stdio: "pipe",
+  encoding: "utf8",
+  shell: process.platform === "win32",
+});
+if (linked.status !== 0)
+  throw new Error(
+    "Could not link Supabase project. Check project reference, DB password, and deployment-token permissions.",
+  );
+const pushed = spawnSync("supabase", ["db", "push", "--yes"], {
+  stdio: "pipe",
+  encoding: "utf8",
+  shell: process.platform === "win32",
+});
+if (pushed.status !== 0) {
+  console.error(
+    pushed.stdout?.replaceAll(
+      process.env.SUPABASE_DB_PASSWORD || "__none__",
+      "[redacted]",
+    ),
+  );
+  throw new Error("Database migration failed");
+}
+const secrets = [
+  "LIVEKIT_URL",
+  "LIVEKIT_API_KEY",
+  "LIVEKIT_API_SECRET",
+  "FIREBASE_SERVICE_ACCOUNT_JSON",
+  "OWNER_SETUP_CODE",
+].map((name) => ({ name, value: process.env[name] }));
+if (secrets.some((s) => !s.value))
+  throw new Error("Backend service secrets missing");
+await management("secrets", "POST", secrets);
+const deployed = spawnSync(
+  "supabase",
+  ["functions", "deploy", "api", "--project-ref", ref, "--no-verify-jwt"],
+  { stdio: "pipe", encoding: "utf8", shell: process.platform === "win32" },
+);
+if (deployed.status !== 0) {
+  console.error(deployed.stderr);
+  throw new Error("Edge Function deployment failed");
+}
+const apiUrl = `${process.env.SUPABASE_URL}/functions/v1/api`;
+const health = await fetch(apiUrl, {
+  method: "POST",
+  headers: {
+    apikey: process.env.SUPABASE_PUBLISHABLE_KEY,
+    "Content-Type": "application/json",
+  },
+  body: JSON.stringify({ action: "snapshot" }),
+});
+if (health.status !== 401)
+  throw new Error(
+    `Backend health check returned ${health.status}, expected 401`,
+  );
+console.log("Backend deployed; authentication guard verified.");

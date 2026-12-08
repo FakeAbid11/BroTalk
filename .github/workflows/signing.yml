@@ -13,7 +13,7 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: "17"
       - name: Generate signing identity
         run: keytool -genkeypair -keystore /tmp/brotalk.jks -alias brotalk -keyalg RSA -keysize 3072 -validity 10000 -dname 'CN=BroTalk, OU=Personal, O=BroTalk, C=BD' -storepass:env OWNER_SETUP_CODE -keypass:env OWNER_SETUP_CODE
       - run: node scripts/signing.mjs encrypt /tmp/brotalk.jks android-signing.enc.json
