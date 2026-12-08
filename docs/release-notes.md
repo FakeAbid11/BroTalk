@@ -1,10 +1,12 @@
-BroTalk v0.1.1 fixes video setup and presentation in Windows–Android calls. Update both devices before trying another call.
+BroTalk v0.1.2 gives Android calls a dedicated full-screen layout. Install the APK over your existing app. Windows v0.1.1 remains compatible; the Windows package has updated version metadata with no layout changes.
 
-- Attach the answering device's microphone and camera to the media channels negotiated with the caller.
-- Keep the remote camera in the main Windows video area until the other person actually starts screen sharing.
-- Select Android's remote camera and screen from the negotiated media channels, and reject screen sharing while those channels are still being set up.
+- See a large remote video with your camera preview floating in the corner. Fit shows the entire picture; Fill optionally crops camera video. Shared screens always fit.
+- Minimize to chat or friends and return to the same call without reconnecting.
+- Keep mute, camera, share, more, and end controls within reach. Camera switching and speaker controls are in More.
+- Choose screen-sharing quality, frame rate, and optional device audio only when starting a share.
+- Read the installed version correctly in Android Settings.
 
-Automated checks cover media negotiation and screen selection. The fix still needs a call on the owner's physical devices to confirm the reported black video is resolved.
+The v0.1.1 media fixes are retained. Automated builds cannot confirm native video layering or the final layout on a phone; those device checks remain pending.
 
 BroTalk brings invitation-only accounts, friends, private text conversations, voice/video calling, and screen sharing to Windows and Android.
 

@@ -1,14 +1,18 @@
 # Verification record
 
-GitHub Actions [run 48007085930](https://github.com/FakeAbid11/BroTalk/actions/runs/48007085930) passed on main commit `b49e95778bacc3c8dbb535d0b1736c3e56324dfd`: contract and media cleanup tests, hosted-service configuration checks, frontend compilation, database permission tests, backend type checking, Windows Rust checks and installer packaging, and Android unit tests, lint, and signed APK packaging.
+GitHub Actions [run 48054060483](https://github.com/FakeAbid11/BroTalk/actions/runs/48054060483) passed for v0.1.1 on main commit `6275d1f0378994dc38c1ac90461bd693b4414fd8`: contract and media tests, hosted-service configuration checks, frontend compilation, database permission tests, backend type checking, Windows Rust checks and installer packaging, and Android unit tests, lint, and signed APK packaging.
 
 Backend deployment is verified separately by its workflow, including anonymous-access rejection, invalid-invitation rejection, and disabled public signup. The release workflow requires successful build and deployment runs for the exact release commit.
 
-The owner installed v0.1.0 on Windows and Android, created accounts, and connected a direct call. Audio worked in both directions. During that call Android's remote-video area stayed black, while Windows showed the remote camera as a small thumbnail. Version 0.1.1 corrects media negotiation and screen selection; physical-device confirmation of that fix is pending.
+The owner installed v0.1.0 on Windows and Android, created accounts, and connected a direct call. Audio worked in both directions, but Android remote video stayed black and Windows showed a small camera thumbnail. After v0.1.1, the owner's Android screenshot shows both remote and local camera images during a direct call. It also shows the cramped inline call layout addressed by v0.1.2. That screenshot does not establish all call directions, fallback, or screen-sharing behavior.
 
 Required device checks:
 
-- Update both installed apps to v0.1.1 and confirm remote video fills the main call area when nobody is sharing a screen.
+- Install Android v0.1.2 over the existing app and check the full-screen call in portrait and landscape, including larger system text and safe areas.
+- Confirm Fit preserves the whole camera image, Fill crops without stretching, and incoming screen shares always fit.
+- Check the floating preview stays above remote video and below sharing/options sheets.
+- Minimize and return repeatedly while audio/video and screen capture remain connected; dismiss sheets with Back before minimizing; end from either view.
+- Cancel or deny camera/screen permissions, including ending the call while a permission prompt is open; capture must not restart afterward.
 - Complete owner setup; create and redeem an invitation; reject invitation reuse.
 - Add friends, exchange Bangla and English messages, restart and reconnect.
 - Call Windows to Android and Android to Windows on separate networks.

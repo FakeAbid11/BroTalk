@@ -1,10 +1,8 @@
 package com.fakeabid11.brotalk
 
 import android.Manifest
-import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -33,6 +31,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -40,12 +39,10 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.google.firebase.messaging.FirebaseMessaging
-import io.livekit.android.renderer.SurfaceViewRenderer
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.sync.Mutex
@@ -111,14 +108,20 @@ class MainActivity : ComponentActivity() {
     }
     LaunchedEffect(peer){messages=emptyList();lastRead="";more=true;val selectedPeer=peer;if(selectedPeer!=null){runCatching {val loaded=(Api.call("messages",obj("peer" to selectedPeer)) as JSONArray).objects();if(peer==selectedPeer){messages=loaded;more=messages.size==50;Api.call("read",obj("peer" to selectedPeer))}}.onFailure {error=it.message?:"Could not load messages"}}}
     val me=snapshot?.optJSONObject("me");val people=snapshot?.optJSONArray("people")?.objects()?:emptyList();val friends=snapshot?.optJSONArray("friends")?.objects()?:emptyList();val selected=people.find {it.text("id")==peer};val calls=snapshot?.optJSONArray("calls")?.objects()?:emptyList();val call=calls.firstOrNull {it.text("status") in listOf("active","ringing")}
-    BackHandler(peer!=null){peer=null}
-    Scaffold(snackbarHost={SnackbarHost(snackbar)},containerColor=Background,topBar={if(signedIn)TopAppBar(title={Text(if(peer!=null)selected?.text("username")?:"Conversation" else "BroTalk",fontWeight=FontWeight.Bold)},navigationIcon={if(peer!=null)ActionIcon("Back",Icons.AutoMirrored.Filled.ArrowBack){peer=null}},colors=TopAppBarDefaults.topAppBarColors(containerColor=Panel),actions={
-        if(peer!=null){ActionIcon("Voice call",Icons.Default.Call){pendingCall=peer!! to "voice";permissions.launch(arrayOf(Manifest.permission.RECORD_AUDIO))};ActionIcon("Video call",Icons.Default.Videocam){pendingCall=peer!! to "video";permissions.launch(arrayOf(Manifest.permission.RECORD_AUDIO,Manifest.permission.CAMERA))};ActionIcon("Block",Icons.Default.Block){modal="block"}}
+    var expandedCall by remember(call?.text("id")) { mutableStateOf(true) }
+    val callExpanded=call!=null&&expandedCall
+    val keyboard=LocalSoftwareKeyboardController.current
+    LaunchedEffect(call?.text("id"),callExpanded) { if(callExpanded) { keyboard?.hide();modal="" } }
+    BackHandler(peer!=null&&!callExpanded){peer=null}
+    Scaffold(snackbarHost={SnackbarHost(snackbar)},containerColor=Background,contentWindowInsets=WindowInsets.safeDrawing,topBar={if(signedIn&&!callExpanded)TopAppBar(title={Text(if(peer!=null)selected?.text("username")?:"Conversation" else "BroTalk",fontWeight=FontWeight.Bold)},navigationIcon={if(peer!=null)ActionIcon("Back",Icons.AutoMirrored.Filled.ArrowBack){peer=null}},colors=TopAppBarDefaults.topAppBarColors(containerColor=Panel),actions={
+        if(peer!=null){if(call==null){ActionIcon("Voice call",Icons.Default.Call){pendingCall=peer!! to "voice";permissions.launch(arrayOf(Manifest.permission.RECORD_AUDIO))};ActionIcon("Video call",Icons.Default.Videocam){pendingCall=peer!! to "video";permissions.launch(arrayOf(Manifest.permission.RECORD_AUDIO,Manifest.permission.CAMERA))}};ActionIcon("Block",Icons.Default.Block){modal="block"}}
         else {ActionIcon("Add friend",Icons.Default.PersonAdd){modal="add";search="";lookup=null};if(me?.optBoolean("owner")==true)ActionIcon("Owner",Icons.Default.Shield){run {users=(Api.call("owner_users") as JSONArray).objects();invites=(Api.call("owner_invites") as JSONArray).objects();generated="";modal="owner"}};ActionIcon("Settings",Icons.Default.Settings){modal="settings"}}
     })}){padding->
         if(!signedIn){AuthScreen({signedIn=true},{error=it});return@Scaffold}
-        Column(Modifier.fillMaxSize().padding(padding).imePadding()){
-            if(call!=null)CallPanel(call,me?.text("id")?:Api.me,people,activity,{run {refresh()}},{error=it})
+        Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).then(if(callExpanded)Modifier else Modifier.imePadding())){
+            // Keep the same call host mounted while switching between video and chat.
+            if(call!=null)key(call.text("id")){CallHost(call,me?.text("id")?:Api.me,people,activity,expandedCall,{expandedCall=it},{run {refresh()}},{error=it})}
+            if(!callExpanded){
             if(peer!=null){
                 val listState=rememberLazyListState();LaunchedEffect(messages.lastOrNull()?.text("id")){if(messages.isNotEmpty())listState.animateScrollToItem(messages.size)}
                 LazyColumn(Modifier.weight(1f).fillMaxWidth(),state=listState,contentPadding=PaddingValues(horizontal=16.dp,vertical=20.dp)){
@@ -136,6 +139,7 @@ class MainActivity : ComponentActivity() {
                 val visible=friends.filter {it.text("status")==if(pending)"pending" else "accepted"}
                 if(visible.isEmpty()){Column(Modifier.weight(1f).fillMaxWidth(),verticalArrangement=Arrangement.Center,horizontalAlignment=Alignment.CenterHorizontally){Icon(Icons.Default.PeopleOutline,null,Modifier.size(72.dp),tint=Color(0xff747f9d));Text(if(pending)"No friend requests" else "A place for your people",fontSize=22.sp,modifier=Modifier.padding(top=22.dp));Text("Add a friend using their username.",color=Color.Gray,modifier=Modifier.padding(12.dp));Button(onClick={modal="add";search=""}){Text("Add a friend")}}}
                 else LazyColumn(Modifier.weight(1f),contentPadding=PaddingValues(horizontal=16.dp)){items(visible,key={it.text("id")}){f->val other=if(f.text("requester")==Api.me)f.text("recipient")else f.text("requester");val p=people.find {it.text("id")==other};val name=p?.text("username")?:"Friend";Row(Modifier.fillMaxWidth().clickable(enabled=!pending){peer=other}.padding(vertical=13.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){Avatar(name);Column(Modifier.weight(1f)){Text(name,fontWeight=FontWeight.SemiBold);val online=runCatching{Instant.parse(p?.text("last_seen")).toEpochMilli()>System.currentTimeMillis()-90000}.getOrDefault(false);Text(if(pending)if(f.text("recipient")==Api.me)"Incoming request"else"Request sent"else if(online)"Online" else "Offline",color=Color.Gray,fontSize=12.sp)};if(pending){if(f.text("recipient")==Api.me)ActionIcon("Accept",Icons.Default.Check){run {Api.call("accept",obj("id" to f.text("id")));refresh()}};ActionIcon("Dismiss",Icons.Default.Close){run {Api.call("remove",obj("id" to f.text("id")));refresh()}}}else{ActionIcon("Message",Icons.Default.ChatBubbleOutline){peer=other}}};HorizontalDivider(color=Color(0xff373a42))}}
+            }
             }
         }
     }
@@ -179,7 +183,7 @@ class MainActivity : ComponentActivity() {
                             Icon(Icons.AutoMirrored.Filled.ExitToApp,null)
                             Text(" Log out")
                         }
-                        Text("BroTalk 0.1.0",fontSize=11.sp,color=Color.Gray)
+                        Text("BroTalk ${BuildConfig.VERSION_NAME}",fontSize=11.sp,color=Color.Gray)
                     }
                 }
             },
@@ -187,30 +191,3 @@ class MainActivity : ComponentActivity() {
         )
     }
 }
-@Composable private fun CallPanel(call:JSONObject,me:String,people:List<JSONObject>,activity:MainActivity,onRefresh:()->Unit,onError:(String)->Unit){
-    val id=call.text("id");val incoming=call.text("callee")==me;val other=if(incoming)call.text("caller")else call.text("callee");val name=people.find {it.text("id")==other}?.text("username")?:"Friend";val scope=rememberCoroutineScope();val context=LocalContext.current
-    var engine by remember(id){mutableStateOf<CallEngine?>(null)};var width by remember {mutableIntStateOf(1080)};var fps by remember {mutableIntStateOf(30)};var deviceAudio by remember {mutableStateOf(false)}
-    val permission=rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()){if(ContextCompat.checkSelfPermission(context,Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED){scope.launch{runCatching{Api.call("call_accept",obj("id" to id));onRefresh()}.onFailure{onError(it.message?:"Call unavailable")}}}else onError("Microphone permission is required")}
-    val cameraPermission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){granted->if(granted)engine?.launch{engine?.enableCamera(true)}else onError("Camera permission is required to turn on video")}
-    val projection=rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()){result->if(result.resultCode==Activity.RESULT_OK && result.data!=null)engine?.launch{engine?.share(result.data!!,width,fps,deviceAudio)}}
-    LaunchedEffect(id,call.text("status")){if(call.text("status")=="active" && engine==null){val c=CallEngine(context.applicationContext,id,!incoming,call.text("kind")=="video"&&ContextCompat.checkSelfPermission(context,Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED);engine=c;c.start(call.text("transport"))}}
-    LaunchedEffect(call.toString()){engine?.update(call)}
-    LaunchedEffect(id,call.text("status")){if(call.text("status")=="ringing"){val remaining=runCatching{Instant.parse(call.text("created_at")).toEpochMilli()+45100-System.currentTimeMillis()}.getOrDefault(0);delay(remaining.coerceIn(0L,45100L));onRefresh()}}
-    DisposableEffect(id){onDispose{engine?.stop()}}
-    Column(Modifier.fillMaxWidth().background(Color(0xff191c22)).padding(14.dp),horizontalAlignment=Alignment.CenterHorizontally){
-        if(call.text("status")=="ringing"){
-            Text(name,fontWeight=FontWeight.SemiBold,fontSize=18.sp);Text(if(incoming)"Incoming ${call.text("kind")} call"else"Calling…",fontSize=12.sp,color=Color.Gray)
-            Row{if(incoming)Button(onClick={permission.launch(if(call.text("kind")=="video")arrayOf(Manifest.permission.RECORD_AUDIO,Manifest.permission.CAMERA)else arrayOf(Manifest.permission.RECORD_AUDIO))},modifier=Modifier.padding(8.dp)){Text("Accept")};Button(onClick={scope.launch{runCatching{Api.call(if(incoming)"call_decline"else"call_end",obj("id" to id));onRefresh()}.onFailure{onError(it.message?:"Could not end call")}}},colors=ButtonDefaults.buttonColors(containerColor=Color(0xffb84653)),modifier=Modifier.padding(8.dp)){Text(if(incoming)"Decline"else"Cancel")}}
-        }else engine?.let {c->
-            Text("$name · ${c.status}",fontSize=11.sp,color=Color(0xffb1bbd1));Spacer(Modifier.height(10.dp))
-            key(c.transport,c.renderVersion){VideoSurface(c,false,Modifier.fillMaxWidth().height(180.dp))}
-            if(c.camera)key(c.transport,c.renderVersion,"local"){VideoSurface(c,true,Modifier.width(100.dp).height(70.dp))}
-            Row(verticalAlignment=Alignment.CenterVertically){ActionIcon(if(c.muted)"Unmute"else"Mute",if(c.muted)Icons.Default.MicOff else Icons.Default.Mic){c.toggleMute()};ActionIcon("Camera",if(c.camera)Icons.Default.Videocam else Icons.Default.VideocamOff){if(!c.camera&&ContextCompat.checkSelfPermission(context,Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED)cameraPermission.launch(Manifest.permission.CAMERA)else c.launch{c.enableCamera(!c.camera)}};ActionIcon("Switch camera",Icons.Default.Cameraswitch){c.flipCamera()};ActionIcon("Share screen",Icons.Default.ScreenShare){if(c.sharing)c.launch{c.stopShare()}else projection.launch(activity.getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent())};ActionIcon("Speaker",if(c.speaker)Icons.Default.VolumeUp else Icons.Default.Hearing){c.toggleSpeaker()};IconButton(onClick={c.hangup();onRefresh()}){Icon(Icons.Default.CallEnd,"End call",tint=Color(0xffed8e9b))}}
-            Row{TextButton(onClick={width=if(width==720)1080 else if(width==1080)1440 else if(width==1440)0 else 720}){Text(if(width==0)"Source"else"${width}p")};TextButton(onClick={fps=if(fps==30)60 else 30}){Text("$fps FPS")}}
-            if(Build.VERSION.SDK_INT>=29)Row(verticalAlignment=Alignment.CenterVertically){Checkbox(deviceAudio,{deviceAudio=it},enabled=!c.sharing);Text("Include device audio",fontSize=12.sp)}
-            if(c.sharing)Text(if(c.sharingAudio)"Your screen and audio are being shared"else"Your screen is being shared",fontSize=11.sp,color=Color(0xff82c9a7))
-            LaunchedEffect(c.error){if(c.error.isNotEmpty())onError(c.error)}
-        }
-    }
-}
-@Composable private fun VideoSurface(engine:CallEngine,local:Boolean,modifier:Modifier){var cleanup by remember{mutableStateOf<(() -> Unit)?>(null)};AndroidView(factory={ctx->SurfaceViewRenderer(ctx).also{cleanup=engine.attach(it,local)}},modifier=modifier);DisposableEffect(Unit){onDispose{cleanup?.invoke()}}}
