@@ -5,6 +5,7 @@ insert into private.owner(user_id) values('00000000-0000-0000-0000-000000000001'
 do $$ declare a uuid='00000000-0000-0000-0000-000000000001'; b uuid='00000000-0000-0000-0000-000000000002'; f uuid; c jsonb; begin
  if has_function_privilege('authenticated','public.command(uuid,text,jsonb)','EXECUTE') then raise exception 'Client can impersonate another user'; end if;
  if has_table_privilege('authenticated','public.messages','INSERT') then raise exception 'Client can bypass message checks'; end if;
+ if has_function_privilege('authenticated','public.closed_call_rooms(uuid)','EXECUTE') then raise exception 'Client can query other users media rooms'; end if;
  begin perform public.command(a,'send',jsonb_build_object('peer',b,'id',extensions.gen_random_uuid(),'body','no')); raise exception 'Unfriended message accepted'; exception when others then if SQLERRM='Unfriended message accepted' then raise; end if; end;
  perform public.command(a,'request',jsonb_build_object('peer',b)); select id into f from public.friendships;
  perform public.command(b,'accept',jsonb_build_object('id',f));
@@ -15,10 +16,21 @@ do $$ declare a uuid='00000000-0000-0000-0000-000000000001'; b uuid='00000000-00
  perform public.command(b,'call_accept',jsonb_build_object('id',c->>'id'));
  perform public.command(b,'block',jsonb_build_object('peer',a));
  if exists(select 1 from public.calls where status='active') then raise exception 'Block left a call active'; end if;
+ perform public.command(b,'unblock',jsonb_build_object('peer',a));
+ perform public.command(a,'request',jsonb_build_object('peer',b)); select id into f from public.friendships;
+ perform public.command(b,'accept',jsonb_build_object('id',f));
+ c=public.command(a,'call_start',jsonb_build_object('peer',b,'kind','voice'));
+ perform public.command(b,'call_accept',jsonb_build_object('id',c->>'id'));
+ perform public.command(a,'call_fallback',jsonb_build_object('id',c->>'id'));
+ perform public.command(a,'remove',jsonb_build_object('id',f));
+ if exists(select 1 from public.calls where status='active') then raise exception 'Removing a friend left a call active'; end if;
+ if not exists(select 1 from public.closed_call_rooms(a)) then raise exception 'Ended fallback room was not available for cleanup'; end if;
  begin perform public.command(b,'owner_invite'); raise exception 'Owner escalation'; exception when others then if SQLERRM='Owner escalation' then raise; end if; end;
  c=public.command(a,'owner_invite');
  perform public.reserve_registration('NewFriend',encode(extensions.digest(c->>'code','sha256'),'hex'));
  begin perform public.reserve_registration('OtherFriend',encode(extensions.digest(c->>'code','sha256'),'hex')); raise exception 'Invitation reused'; exception when others then if SQLERRM='Invitation reused' then raise; end if; end;
+ perform public.invalidate_sessions(a);
+ if public.validate_session(a,floor(extract(epoch from now()))::bigint) then raise exception 'Session issued in the same second survived revocation'; end if;
 end $$;
 set local role authenticated;
 select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000003',true);

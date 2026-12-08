@@ -3,10 +3,10 @@
   "productName": "BroTalk",
   "version": "0.1.0",
   "identifier": "com.fakeabid11.brotalk",
-  "build": {"beforeDevCommand": "npm run dev", "beforeBuildCommand": "npm run build:web", "devUrl": "http://localhost:1420", "frontendDist": "../../../dist"},
+  "build": {"beforeDevCommand": "npm --prefix ../.. run dev", "beforeBuildCommand": "npm --prefix ../.. run build:web", "devUrl": "http://localhost:1420", "frontendDist": "../../../dist"},
   "app": {
     "windows": [{"title":"BroTalk","width":1120,"height":760,"minWidth":760,"minHeight":560}],
     "security": {"csp":"default-src 'self'; connect-src 'self' https: wss: stun: turn:; img-src 'self' data: blob:; media-src 'self' blob: mediastream:; style-src 'self' 'unsafe-inline'; script-src 'self'; worker-src 'self' blob:"}
   },
-  "bundle": {"active":true,"targets":["nsis"],"shortDescription":"Private conversations between friends","windows":{"webviewInstallMode":{"type":"downloadBootstrapper"},"minimumWebview2Version":"131.0.2903.0","nsis":{"installMode":"currentUser"}}}
+  "bundle": {"active":true,"targets":["nsis"],"shortDescription":"Private conversations between friends","windows":{"webviewInstallMode":{"type":"downloadBootstrapper"},"nsis":{"installMode":"currentUser","minimumWebview2Version":"131.0.2903.0"}}}
 }

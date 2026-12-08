@@ -39,11 +39,12 @@ fun callNotification(context: android.content.Context): Notification {
         .setContentText("Tap to return to your call").setContentIntent(open).setOngoing(true).addAction(0,"End call",end).build()
 }
 class CallService : Service() {
+    private var projecting = false
     override fun onBind(intent: Intent?): IBinder? = null
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == "END") { CallEngine.current?.hangup(); stopSelf(); return START_NOT_STICKY }
-        val projection = intent?.getBooleanExtra("projection", false) == true
-        val type = if (projection) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION else ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or (if(ContextCompat.checkSelfPermission(this,Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED) ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0)
+        if(intent?.hasExtra("projection")==true)projecting=intent.getBooleanExtra("projection",false)
+        val type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or (if(ContextCompat.checkSelfPermission(this,Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED) ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0) or (if(projecting) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION else 0)
         if (Build.VERSION.SDK_INT >= 29) startForeground(10, callNotification(this), type) else startForeground(10, callNotification(this))
         return START_NOT_STICKY
     }

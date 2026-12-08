@@ -281,6 +281,17 @@ export class CallMedia {
     this.emit();
   }
   async enableCamera(enabled: boolean) {
+    if (!enabled) {
+      for (const track of this.local.getVideoTracks()) {
+        if (this.pc) await this.transceivers[1].sender.replaceTrack(null);
+        if (this.room) await this.room.localParticipant.unpublishTrack(track);
+        this.local.removeTrack(track);
+        track.stop();
+      }
+      this.camera = false;
+      this.emit();
+      return;
+    }
     if (enabled && !this.local.getVideoTracks().length) {
       const stream = await navigator.mediaDevices.getUserMedia({
         video: {

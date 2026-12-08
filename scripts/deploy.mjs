@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 const ref = process.env.SUPABASE_PROJECT_REF;
 const access = process.env.SUPABASE_ACCESS_TOKEN;
@@ -82,3 +81,4 @@ if (health.status !== 401)
     `Backend health check returned ${health.status}, expected 401`,
   );
 console.log("Backend deployed; authentication guard verified.");
+await import("./smoke.mjs");

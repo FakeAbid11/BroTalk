@@ -331,7 +331,7 @@ function CallView({
   }, [call.id, call.status, me]);
   useEffect(() => {
     void controller.current?.update(call);
-  }, [call.transport]);
+  }, [call]);
   const execute = (fn: () => Promise<unknown>) =>
     void fn().catch((e) => onError(e.message));
   if (call.status === "ringing")
@@ -517,7 +517,7 @@ export default function App() {
       const peer = selectedRef.current;
       if (peer) {
         const incoming = await api<Message[]>("messages", { peer });
-        if (selectedRef.current === peer) {
+        if (selectedRef.current === peer && currentSession()) {
           setMessages((existing) => mergeMessages(existing, incoming));
           if (incoming.at(-1)?.id !== lastMessage.current) {
             lastMessage.current = incoming.at(-1)?.id || "";
@@ -560,6 +560,13 @@ export default function App() {
       setSignedIn(false);
       setSnapshot(null);
       setSelected(null);
+      setMessages([]);
+      setText("");
+      setModal("");
+      setGenerated("");
+      setOwnerUsers([]);
+      setInvites([]);
+      lastCalls.current.clear();
     };
     window.addEventListener("brotalk-session-expired", expired);
     return () => window.removeEventListener("brotalk-session-expired", expired);

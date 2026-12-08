@@ -57,6 +57,10 @@ async function livekitCleanup(call: Record<string, string>) {
     /* Already closed rooms are harmless. */
   }
 }
+async function cleanupClosedRooms(user: string) {
+  const calls = await rpc("closed_call_rooms", { p_user: user });
+  await Promise.all(calls.map(livekitCleanup));
+}
 let firebaseToken = "";
 let firebaseExpiry = 0;
 async function push(
@@ -149,7 +153,11 @@ Deno.serve(async (req) => {
         const { data, error } = await authClient().auth.refreshSession({
           refresh_token: body.refresh_token,
         });
-        if (error) throw new Error("Session expired");
+        if (error || !data.session)
+          return Response.json(
+            { error: "Session expired. Please log in again." },
+            { status: 401, headers },
+          );
         return Response.json(data, { headers });
       }
       const name = username(body.username);
@@ -176,6 +184,7 @@ Deno.serve(async (req) => {
           password: pass,
         });
         if (error) throw new Error("Password reset failed; request a new code");
+        await cleanupClosedRooms(id);
         return Response.json({ ok: true }, { headers });
       }
       const bootstrap = action === "bootstrap";
@@ -267,6 +276,7 @@ Deno.serve(async (req) => {
       });
       if (r.error) throw new Error("Password change failed");
       await rpc("invalidate_sessions", { p_user: user.id });
+      await cleanupClosedRooms(user.id);
       return Response.json({ ok: true }, { headers });
     }
     if (action === "logout") {
@@ -320,6 +330,10 @@ Deno.serve(async (req) => {
       else await job.catch(() => {});
     }
     if (action === "call_end") await livekitCleanup(result);
+    if (action === "block" || action === "remove")
+      await cleanupClosedRooms(user.id);
+    if (action === "owner_disable" && body.disabled)
+      await cleanupClosedRooms(body.peer);
     if (action === "owner_disable" && body.disabled) {
       const { data } = await admin.auth.admin.getUserById(body.peer);
       if (data.user)

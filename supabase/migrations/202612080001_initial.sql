@@ -85,7 +85,7 @@ begin
  if exists(select 1 from public.profiles where normalized=lower(p_username)) or exists(select 1 from private.registrations where username=lower(p_username)) then raise exception 'Username unavailable'; end if;
  if p_bootstrap then
   if lower(p_username)<>'fakeabid' or exists(select 1 from private.owner) then raise exception 'Owner setup unavailable'; end if;
-  insert into private.invites(hash,expires_at) values(p_hash,now()+interval '15 minutes');
+   insert into private.invites(hash,expires_at) values(p_hash,now()+interval '15 minutes') on conflict(hash) do update set expires_at=excluded.expires_at;
  elsif lower(p_username)='fakeabid' then raise exception 'Username reserved';
  end if;
  update private.invites set reserved_username=lower(p_username),reserved_at=now() where hash=p_hash and not revoked and expires_at>now() and claimed_by is null and reserved_username is null;
@@ -134,7 +134,9 @@ begin
   select requester into peer from public.friendships where id=item and recipient=p_actor and status='pending';
   if peer is null or not private.active(peer) or exists(select 1 from public.blocks where(blocker=p_actor and blocked=peer)or(blocker=peer and blocked=p_actor)) then raise exception 'Request unavailable'; end if;
   update public.friendships set status='accepted' where id=item; return '{}';
- elsif p_action='remove' then delete from public.friendships where id=item and p_actor in(requester,recipient); return '{}';
+  elsif p_action='remove' then
+   delete from public.friendships where id=item and p_actor in(requester,recipient) returning case when requester=p_actor then recipient else requester end into peer;
+   update public.calls set status='ended',updated_at=now() where p_actor in(caller,callee) and peer in(caller,callee) and status in('ringing','active'); return '{}';
  elsif p_action='block' then
   if peer=p_actor or peer is null then raise exception 'Invalid user'; end if;
   insert into public.blocks values(p_actor,peer) on conflict do nothing;
@@ -195,7 +197,7 @@ begin
   elsif p_action='owner_revoke' then update private.invites set revoked=true where hash=p_body->>'hash'; return '{}';
   elsif p_action='owner_disable' then
    if peer=p_actor then raise exception 'Cannot disable the owner'; end if;
-   update public.profiles set disabled=(p_body->>'disabled')::boolean,sessions_valid_after=extract(epoch from now())::bigint where id=peer;
+    update public.profiles set disabled=(p_body->>'disabled')::boolean,sessions_valid_after=floor(extract(epoch from now()))::bigint+1 where id=peer;
    if to_regclass('auth.sessions') is not null then execute 'delete from auth.sessions where user_id=$1' using peer; end if;
    update public.calls set status='ended',updated_at=now() where peer in(caller,callee) and status in('active','ringing');
    insert into private.audit(actor,action,target) values(p_actor,p_action,peer); return '{}';
@@ -212,17 +214,19 @@ end $$;
 create function public.consume_reset(p_username text,p_hash text) returns uuid language plpgsql security definer set search_path='' as $$ declare u uuid; begin
  update private.resets set used=true where hash=p_hash and not used and expires_at>now() and user_id in(select id from public.profiles where normalized=lower(p_username) and not disabled) returning user_id into u;
  if u is null then raise exception 'Reset code invalid or expired'; end if;
- update public.profiles set sessions_valid_after=extract(epoch from now())::bigint where id=u;
- if to_regclass('auth.sessions') is not null then execute 'delete from auth.sessions where user_id=$1' using u; end if;
+  update public.profiles set sessions_valid_after=floor(extract(epoch from now()))::bigint+1 where id=u;
+  if to_regclass('auth.sessions') is not null then execute 'delete from auth.sessions where user_id=$1' using u; end if;
+  update public.calls set status='ended',updated_at=now() where u in(caller,callee) and status in('ringing','active');
  return u;
 end $$;
 create function public.validate_session(p_user uuid,p_issued bigint) returns boolean language sql stable security definer set search_path='' as $$ select exists(select 1 from public.profiles where id=p_user and not disabled and sessions_valid_after<=p_issued) $$;
 create function public.invalidate_sessions(p_user uuid) returns void language plpgsql security definer set search_path='' as $$ begin
- update public.profiles set sessions_valid_after=extract(epoch from now())::bigint where id=p_user;
+  update public.profiles set sessions_valid_after=floor(extract(epoch from now()))::bigint+1 where id=p_user;
  if to_regclass('auth.sessions') is not null then execute 'delete from auth.sessions where user_id=$1' using p_user; end if;
  update public.calls set status='ended',updated_at=now() where p_user in(caller,callee) and status in('ringing','active');
 end $$;
 create function public.push_devices(p_user uuid) returns setof text language sql security definer set search_path='' as $$ select token from private.devices where user_id=p_user $$;
+create function public.closed_call_rooms(p_user uuid) returns setof public.calls language sql security definer set search_path='' as $$ select * from public.calls where p_user in(caller,callee) and transport='livekit' and status in('ended','declined','missed') and updated_at>now()-interval '5 minutes' $$;
 create function public.maintenance() returns void language plpgsql security definer set search_path='' as $$ begin
  delete from public.signals where created_at<now()-interval '1 day';
  delete from private.rate_limits where window_start<now()-interval '1 day';
@@ -230,6 +234,6 @@ create function public.maintenance() returns void language plpgsql security defi
  delete from private.devices where updated_at<now()-interval '90 days';
 end $$;
 revoke all on all functions in schema public from public,anon;
-revoke all on function public.rate_limit(text,int,int),public.reserve_registration(text,text,boolean),public.finish_registration(text,uuid,boolean),public.cancel_registration(text),public.command(uuid,text,jsonb),public.consume_reset(text,text),public.push_devices(uuid),public.maintenance(),public.validate_session(uuid,bigint),public.invalidate_sessions(uuid) from authenticated;
+revoke all on function public.rate_limit(text,int,int),public.reserve_registration(text,text,boolean),public.finish_registration(text,uuid,boolean),public.cancel_registration(text),public.command(uuid,text,jsonb),public.consume_reset(text,text),public.push_devices(uuid),public.maintenance(),public.validate_session(uuid,bigint),public.invalidate_sessions(uuid),public.closed_call_rooms(uuid) from authenticated;
 grant execute on all functions in schema public to service_role;
 grant execute on function public.visible_profile(uuid),public.account_active() to authenticated;

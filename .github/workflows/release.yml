@@ -29,7 +29,9 @@ jobs:
           import {execFileSync} from 'node:child_process';
           const run=JSON.parse(execFileSync('gh',['run','view',process.env.RUN_ID,'--json','conclusion,headBranch,headSha,workflowName'],{encoding:'utf8'}));
           const head=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim();
-          if(run.conclusion!=='success'||run.headBranch!=='main'||run.headSha!==head||run.workflowName!=='Verify and build')throw Error('Release requires artifacts from the verified current main commit');
+           if(run.conclusion!=='success'||run.headBranch!=='main'||run.headSha!==head||run.workflowName!=='Verify and build')throw Error('Release requires artifacts from the verified current main commit');
+           const deployments=JSON.parse(execFileSync('gh',['run','list','--workflow','deploy.yml','--commit',head,'--json','headSha,conclusion'],{encoding:'utf8'}));
+           if(!deployments.some(deploy=>deploy.headSha===head&&deploy.conclusion==='success'))throw Error('Release requires a successful backend deployment for the same commit');
           if(!/^v\d+\.\d+\.\d+$/.test(process.env.TAG))throw Error('Invalid release tag');
           JS
       - run: gh run download "$RUN_ID" --name brotalk-windows --dir release

@@ -95,10 +95,17 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: apps/windows/src-tauri -> target
+          cache-on-failure: true
       - run: npm ci
       - run: npm run build:web
       - run: npx tauri icon packages/design/icon.svg --output apps/windows/src-tauri/icons
       - run: cargo test --manifest-path apps/windows/src-tauri/Cargo.toml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rust-lockfile
+          path: apps/windows/src-tauri/Cargo.lock
+          retention-days: 3
       - run: npx tauri build
         working-directory: apps/windows
       - uses: actions/upload-artifact@v4
@@ -122,6 +129,8 @@ jobs:
           distribution: temurin
           java-version: "17"
       - uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools platforms;android-35 build-tools;35.0.0"
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.13"
@@ -134,6 +143,14 @@ jobs:
           printf '%s' "$GOOGLE_SERVICES_JSON" > apps/android/app/google-services.json
           node scripts/signing.mjs decrypt ci/android-signing.enc.json apps/android/app/brotalk.jks
       - run: gradle -p apps/android testReleaseUnitTest lintRelease assembleRelease --no-daemon
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-test-reports
+          path: |
+            apps/android/app/build/reports/tests/
+            apps/android/app/build/reports/lint-results-release.*
+          retention-days: 3
       - uses: actions/upload-artifact@v4
         with:
           name: brotalk-android

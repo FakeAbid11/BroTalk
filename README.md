@@ -6,4 +6,26 @@ Windows uses React, TypeScript, Rust, and Tauri. Android uses Kotlin and Jetpack
 
 All verification, compilation, and packaging runs in GitHub Actions. Development takes place on feature branches; `main` contains reviewed release candidates.
 
-Implementation is in progress. Service credentials belong in GitHub Actions secrets and backend secret storage, never in source control.
+## Install
+
+Download the Windows `-setup.exe` or Android `.apk` from this repository's Releases page. Windows requires Windows 10/11 x64 and WebView2; the installer offers the runtime if it is missing. Android requires Android 8 or newer. Allow installation from your browser or file manager when Android asks.
+
+The Windows installer has no purchased publisher certificate. Android releases are signed with the same protected key so later APKs can update an existing installation.
+
+## Get started
+
+The owner opens **Owner setup**, enters `FakeAbid`, chooses a password, and supplies the privately stored setup code. After signing in, **Owner controls** creates single-use invitations. Friends register using their username, password, and invitation, then sign in with only username and password.
+
+Add friends by username and accept their requests to exchange messages or start calls. Screen sharing asks for system permission each time it starts. Quality settings apply to the next sharing session and depend on the source device and connection.
+
+See [operations](docs/operations.md) for account recovery, signing backups, and free quotas, and [verification](docs/verification.md) for automated results and remaining device checks. The repository is private; friends need repository access to download a release, or the owner can share its installers directly.
+
+## Development
+
+- `apps/windows`: React interface and Tauri/Rust integration.
+- `apps/android`: Kotlin and Jetpack Compose application.
+- `supabase`: database access policies and authenticated backend functions.
+- `packages/contracts`: shared client contracts and message handling.
+- `.github/workflows`: verification, native builds, deployment, and releases.
+
+Service credentials belong in GitHub Actions secrets and backend secret storage. Client builds contain public project configuration only. All application builds run in GitHub Actions.

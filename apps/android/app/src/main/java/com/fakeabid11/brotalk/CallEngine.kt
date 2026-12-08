@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.media.AudioManager
 import android.media.projection.MediaProjection
+import android.os.Build
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -11,11 +12,15 @@ import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import io.livekit.android.LiveKit
 import io.livekit.android.RoomOptions
+import io.livekit.android.audio.AudioBufferCallbackDispatcher
+import io.livekit.android.audio.ScreenAudioCapturer
 import io.livekit.android.events.RoomEvent
 import io.livekit.android.events.collect
 import io.livekit.android.renderer.SurfaceViewRenderer
 import io.livekit.android.room.Room
 import io.livekit.android.room.track.Track
+import io.livekit.android.room.track.LocalVideoTrackOptions
+import io.livekit.android.room.track.VideoCaptureParameter
 import io.livekit.android.room.track.screencapture.ScreenCaptureParams
 import kotlinx.coroutines.*
 import livekit.org.webrtc.*
@@ -30,6 +35,8 @@ class CallEngine(private val context: Context, val id: String, private val calle
     private var pc: PeerConnection? = null
     private var factory: PeerConnectionFactory? = null
     private var adm: JavaAudioDeviceModule? = null
+    private val directAudio = AudioBufferCallbackDispatcher()
+    private var screenAudio: ScreenAudioCapturer? = null
     private var egl: EglBase? = null
     private var audio: AudioTrack? = null
     private var audioSource: AudioSource? = null
@@ -59,6 +66,7 @@ class CallEngine(private val context: Context, val id: String, private val calle
     var muted by mutableStateOf(false); private set
     var camera by mutableStateOf(videoCall); private set
     var sharing by mutableStateOf(false); private set
+    var sharingAudio by mutableStateOf(false); private set
     var speaker by mutableStateOf(true); private set
     var transport by mutableStateOf("direct"); private set
     var renderVersion by mutableIntStateOf(0); private set
@@ -75,7 +83,7 @@ class CallEngine(private val context: Context, val id: String, private val calle
             if(initialTransport=="livekit") { fallback(); return@launch }
             LiveKit.init(context)
             egl=EglBase.create()
-            adm=JavaAudioDeviceModule.builder(context).createAudioDeviceModule()
+            adm=JavaAudioDeviceModule.builder(context).setAudioBufferCallback(directAudio).createAudioDeviceModule()
             factory=PeerConnectionFactory.builder().setAudioDeviceModule(adm)
                 .setVideoEncoderFactory(DefaultVideoEncoderFactory(egl!!.eglBaseContext,true,true))
                 .setVideoDecoderFactory(DefaultVideoDecoderFactory(egl!!.eglBaseContext)).createPeerConnectionFactory()
@@ -144,7 +152,9 @@ class CallEngine(private val context: Context, val id: String, private val calle
     }
     private suspend fun fallback() {
         if(switching || stopped)return
-        switching=true;status="Connecting through fallback…";signalJob?.cancel();fallbackJob?.cancel();releaseDirect();transport="livekit";renderVersion++
+        switching=true;status="Connecting through fallback…";signalJob?.cancel();fallbackJob?.cancel()
+        if(sharing){runCatching{Api.call("call_media",obj("id" to id,"sharing" to false))};error="Screen sharing stopped while switching connections. Start sharing again."}
+        releaseDirect();transport="livekit";renderVersion++
         try {
             val credentials=Api.call("call_token",obj("id" to id)) as JSONObject
             val r=LiveKit.create(context,RoomOptions(adaptiveStream=true,dynacast=true));room=r
@@ -166,6 +176,7 @@ class CallEngine(private val context: Context, val id: String, private val calle
         } finally {switching=false}
     }
     suspend fun enableCamera(enabled: Boolean) {
+        if(enabled)ContextCompat.startForegroundService(context,Intent(context,CallService::class.java))
         if(room!=null) { room!!.localParticipant.setCameraEnabled(enabled);camera=enabled;renderVersion++;return }
         if(enabled && cameraTrack==null) {
             val enumerator=Camera2Enumerator(context)
@@ -183,24 +194,42 @@ class CallEngine(private val context: Context, val id: String, private val calle
     fun flipCamera(){cameraCapturer?.switchCamera(null); (room?.localParticipant?.getTrackPublication(Track.Source.CAMERA)?.track as? io.livekit.android.room.track.LocalVideoTrack)?.switchCamera()}
     fun toggleMute(){muted=!muted;audio?.setEnabled(!muted);room?.let { launch { it.localParticipant.setMicrophoneEnabled(!muted) } }}
     @Suppress("DEPRECATION") fun toggleSpeaker(){speaker=!speaker;manager.isSpeakerphoneOn=speaker}
-    suspend fun share(data: Intent, width: Int, fps: Int) {
-        if(room!=null) { room!!.localParticipant.setScreenShareEnabled(true,ScreenCaptureParams(data));sharing=true;Api.call("call_media",obj("id" to id,"sharing" to true));return }
+    suspend fun share(data: Intent, width: Int, fps: Int, deviceAudio: Boolean = false) {
+        val metrics=context.resources.displayMetrics
+        val dimensions=CallPolicy.captureDimensions(metrics.widthPixels,metrics.heightPixels,width)
+        if(room!=null) {
+            room!!.screenShareTrackCaptureDefaults=LocalVideoTrackOptions(isScreencast=true,captureParams=VideoCaptureParameter(dimensions.first,dimensions.second,fps))
+            check(room!!.localParticipant.setScreenShareEnabled(true,ScreenCaptureParams(data,11,callNotification(context),onStop={launch{stopShare()}}))) {"Screen sharing could not start"}
+            sharing=true
+            if(deviceAudio&&Build.VERSION.SDK_INT>=29){
+                val track=room!!.localParticipant.getTrackPublication(Track.Source.SCREEN_SHARE)?.track
+                screenAudio=ScreenAudioCapturer.createFromScreenShareTrack(track)?.apply{gain=0.7f}
+                val microphone=room!!.localParticipant.getTrackPublication(Track.Source.MICROPHONE)?.track as? io.livekit.android.room.track.LocalAudioTrack
+                microphone?.setAudioBufferCallback(screenAudio);sharingAudio=screenAudio!=null&&microphone!=null
+            }
+            Api.call("call_media",obj("id" to id,"sharing" to true));return
+        }
         ContextCompat.startForegroundService(context,Intent(context,CallService::class.java).putExtra("projection",true))
         delay(250)
         screenCapturer=ScreenCapturerAndroid(data,object: MediaProjection.Callback(){override fun onStop(){launch { stopShare() }}})
         screenHelper=SurfaceTextureHelper.create("BroTalkScreen",egl!!.eglBaseContext)
         screenSource=factory!!.createVideoSource(true)
         screenCapturer!!.initialize(screenHelper,context,screenSource!!.capturerObserver)
-        val metrics=context.resources.displayMetrics;val ratio=metrics.heightPixels.toDouble()/metrics.widthPixels
-        screenCapturer!!.startCapture(width,(width*ratio).toInt(),fps)
+        screenCapturer!!.startCapture(dimensions.first,dimensions.second,fps)
+        if(deviceAudio&&Build.VERSION.SDK_INT>=29){
+            screenAudio=ScreenAudioCapturer(screenCapturer!!.mediaProjection).apply{gain=0.7f}
+            directAudio.bufferCallback=screenAudio;sharingAudio=true
+        }
         screenTrack=factory!!.createVideoTrack("screen",screenSource)
         transceivers[2].sender.setTrack(screenTrack,false);sharing=true;Api.call("call_media",obj("id" to id,"sharing" to true))
     }
     suspend fun stopShare(){
+        stopScreenAudio()
         if(room!=null)room!!.localParticipant.setScreenShareEnabled(false)
         transceivers.getOrNull(2)?.sender?.setTrack(null,false)
         val capturer=screenCapturer;screenCapturer=null;runCatching { capturer?.stopCapture() };capturer?.dispose()
         screenTrack?.dispose();screenTrack=null;screenSource?.dispose();screenSource=null;screenHelper?.dispose();screenHelper=null;sharing=false;runCatching{Api.call("call_media",obj("id" to id,"sharing" to false))}
+        if(!stopped)ContextCompat.startForegroundService(context,Intent(context,CallService::class.java).putExtra("projection",false))
     }
     fun attach(renderer: SurfaceViewRenderer, local: Boolean): () -> Unit {
         val r=room
@@ -216,7 +245,14 @@ class CallEngine(private val context: Context, val id: String, private val calle
         return { runCatching { track?.removeSink(renderer) };renderer.release() }
     }
     fun hangup(){launch { runCatching { Api.call("call_end",obj("id" to id)) };stop() }}
+    private fun stopScreenAudio(){
+        directAudio.bufferCallback=null
+        (room?.localParticipant?.getTrackPublication(Track.Source.MICROPHONE)?.track as? io.livekit.android.room.track.LocalAudioTrack)?.setAudioBufferCallback(null)
+        if(Build.VERSION.SDK_INT>=29)runCatching{screenAudio?.releaseAudioResources()}
+        screenAudio=null;sharingAudio=false
+    }
     private fun releaseDirect(){
+        stopScreenAudio()
         pc?.close();pc?.dispose();pc=null;transceivers.clear();remoteCamera=null;remoteScreen=null
         runCatching { cameraCapturer?.stopCapture() };cameraCapturer?.dispose();cameraCapturer=null
         runCatching { screenCapturer?.stopCapture() };screenCapturer?.dispose();screenCapturer=null
