@@ -2,6 +2,9 @@ import type { Call, Signal } from "../../../packages/contracts";
 import { api } from "./api";
 import { MicrophoneController, type MicrophoneInput, type MicrophoneState } from "./microphone";
 
+export type LiveKitModule = Pick<typeof import("livekit-client"),
+  "Room" | "LocalAudioTrack" | "Track" | "TrackEvent" | "RoomEvent">;
+
 export type MediaState = {
   local: MediaStream;
   remote: MediaStream;
@@ -39,7 +42,7 @@ export class CallMedia {
   private camera = false;
   private status = "Connecting directly…";
   constructor(call: Call, me: string, onState: (s: MediaState) => void,
-    private loadLiveKit = () => import("livekit-client")) {
+    private loadLiveKit: () => Promise<LiveKitModule> = () => import("livekit-client")) {
     this.call = call;
     this.me = me;
     this.onState = onState;
@@ -354,7 +357,7 @@ export class CallMedia {
     return this.microphone.setMuted(!this.microphone.state.desiredMuted);
   }
   private async publishMicrophone(room: import("livekit-client").Room,
-    sdk: typeof import("livekit-client"), input: MicrophoneInput) {
+    sdk: LiveKitModule, input: MicrophoneInput) {
     if (this.stopped || this.microphoneRoom !== room || this.microphoneInput !== input) return;
     if (this.microphonePublished?.input === input && this.microphonePublished.room === room) {
       await this.microphone.apply();

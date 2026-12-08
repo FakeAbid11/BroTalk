@@ -1,7 +1,7 @@
 import { after, mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { CallMedia, type MediaState } from "../apps/windows/src/media.ts";
+import { CallMedia, type LiveKitModule, type MediaState } from "../apps/windows/src/media.ts";
 import type { Call } from "../packages/contracts/index.ts";
 
 class TestStream {
@@ -110,7 +110,7 @@ function fakeLiveKit(connectWait: Promise<void> = Promise.resolve()) {
     TrackEvent: { Unmuted: "unmuted", Restarted: "restarted" },
     RoomEvent: { TrackSubscribed: "trackSubscribed", TrackUnsubscribed: "trackUnsubscribed",
       Reconnecting: "reconnecting", Reconnected: "reconnected", Disconnected: "disconnected", LocalTrackPublished: "localTrackPublished" },
-  } as unknown as typeof import("livekit-client");
+  } as unknown as LiveKitModule;
   return { rooms, sdk, created };
 }
 
