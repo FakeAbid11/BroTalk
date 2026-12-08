@@ -42,6 +42,17 @@ if (!management.ok)
   throw new Error(
     `Supabase deployment token or project configuration invalid (${management.status})`,
   );
+const pooler = await fetch(
+  `https://api.supabase.com/v1/projects/${e.SUPABASE_PROJECT_REF}/config/database/pooler`,
+  { headers: { Authorization: `Bearer ${e.SUPABASE_ACCESS_TOKEN}` } },
+);
+if (!pooler.ok)
+  throw new Error(
+    `Supabase IPv4 pooler configuration rejected (${pooler.status}). The project-scoped deployment token needs Database > Connection pooling: Read only. Update SUPABASE_ACCESS_TOKEN if a replacement token is required.`,
+  );
+const poolerConfigs = await pooler.json();
+if (!poolerConfigs.some((config) => config.database_type === "PRIMARY" && config.connection_string))
+  throw new Error("Supabase did not return a primary IPv4 connection pooler for deployment");
 const health = await fetch(`${e.SUPABASE_URL}/auth/v1/health`, {
   headers: { apikey: e.SUPABASE_PUBLISHABLE_KEY },
 });

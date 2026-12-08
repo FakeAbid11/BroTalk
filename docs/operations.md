@@ -16,6 +16,8 @@ GitHub cannot reveal secret values after they are stored. Supabase deployment co
 
 An expired Supabase deployment token stops future deployments, not the currently deployed app. Replace `SUPABASE_ACCESS_TOKEN` with a renewed token scoped to this project.
 
+The deployment token needs **Database → Connection pooling → Read only** in addition to Project settings (read/write), Auth config (read/write), Edge Functions (read/write), Edge function secrets (read/write), API keys (read), and API key secrets (read). GitHub's IPv4 runners use the free session pooler to reach the database. A missing pooling permission can otherwise appear as an IPv6 connectivity failure after `supabase link` succeeds. CI verifies pooler access before native builds. Keep the token scoped to BroTalk and store any replacement only in `SUPABASE_ACCESS_TOKEN`.
+
 ## Free plans
 
 Keep Supabase Free, Firebase Spark, LiveKit Build, and GitHub paid usage blocked. Free tier limits and project inactivity pauses apply. View current usage in each service's dashboard. If GitHub compute is exhausted, cloud builds must wait for reset. If LiveKit is exhausted, calls requiring fallback cannot connect. Direct calls still require the Supabase signaling service.
