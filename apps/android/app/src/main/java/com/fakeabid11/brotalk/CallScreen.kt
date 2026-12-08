@@ -184,12 +184,20 @@ internal fun CallHost(
         sheet = null
         val current = engine
         if (current != null && !current.isStopped) {
-            current.hangup { if (lifetime.alive) refresh() }
+            current.hangup {
+                if (lifetime.alive) {
+                    ending = false
+                    refresh()
+                }
+            }
         } else {
             scope.launch {
                 try {
                     Api.call(if (incoming && latestStatus == "ringing") "call_decline" else "call_end", obj("id" to id))
-                    if (lifetime.alive) refresh()
+                    if (lifetime.alive) {
+                        ending = false
+                        refresh()
+                    }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Exception) {
