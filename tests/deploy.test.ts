@@ -12,6 +12,10 @@ function deployWithSecretsResponse(status: number, body: string | null) {
     const commands = [];
     childProcess.spawnSync = (command, args) => {
       assert.equal(command, "supabase");
+      if (args[0] === "functions" && args[1] === "deploy") {
+        assert.ok(args.includes("--yes"), "CI function deployment must confirm without a terminal");
+        assert.ok(args.includes("--remote=" + process.env.SUPABASE_PROJECT_REF));
+      }
       commands.push(args);
       return { status: 0, stdout: "", stderr: "" };
     };
