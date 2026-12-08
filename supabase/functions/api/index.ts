@@ -1,6 +1,6 @@
 import { createClient } from 'npm:@supabase/supabase-js@2.89.0';
 import { AccessToken, RoomServiceClient } from 'npm:livekit-server-sdk@2.15.0';
-import { SignJWT, importPKCS8 } from 'npm:jose@6.1.3';
+import { SignJWT, importPKCS8, decodeJwt } from 'npm:jose@6.1.3';
 import { internalEmail, password, username } from './validation.ts';
 
 const url = Deno.env.get('SUPABASE_URL')!;
@@ -51,7 +51,6 @@ Deno.serve(async req => {
       if(action==='reset') {
         const id=await rpc('consume_reset',{p_username:name,p_hash:await hash(String(body.code||''))});
         const {error}=await admin.auth.admin.updateUserById(id,{password:pass}); if(error) throw new Error('Password reset failed; request a new code');
-        await admin.auth.admin.signOut((body.access_token||''),'global').catch(()=>{});
         return Response.json({ok:true},{headers});
       }
       const bootstrap=action==='bootstrap';
@@ -72,8 +71,9 @@ Deno.serve(async req => {
     }
     const token=req.headers.get('authorization')?.replace(/^Bearer /i,''); if(!token) return Response.json({error:'Sign in required'},{status:401,headers});
     const {data:{user},error}=await admin.auth.getUser(token); if(error||!user) return Response.json({error:'Session expired'},{status:401,headers});
+    if(!await rpc('validate_session',{p_user:user.id,p_issued:decodeJwt(token).iat||0})) return Response.json({error:'Session expired. Please log in again.'},{status:401,headers});
     if(!await rpc('rate_limit',{p_key:`user:${user.id}`,p_limit:300,p_seconds:60})) return Response.json({error:'Slow down and try again'},{status:429,headers});
-    if(action==='password') { password(body.password); const {error}=await authClient().auth.signInWithPassword({email:user.email!,password:body.current_password}); if(error) throw new Error('Current password incorrect'); const r=await admin.auth.admin.updateUserById(user.id,{password:body.password}); if(r.error) throw new Error('Password change failed'); return Response.json({ok:true},{headers}); }
+    if(action==='password') { password(body.password); const {error}=await authClient().auth.signInWithPassword({email:user.email!,password:body.current_password}); if(error) throw new Error('Current password incorrect'); const r=await admin.auth.admin.updateUserById(user.id,{password:body.password}); if(r.error) throw new Error('Password change failed'); await rpc('invalidate_sessions',{p_user:user.id}); return Response.json({ok:true},{headers}); }
     if(action==='logout') { await admin.auth.admin.signOut(token,'local'); return Response.json({ok:true},{headers}); }
     const result=await rpc('command',{p_actor:user.id,p_action:action,p_body:body});
     if(action==='call_token') {

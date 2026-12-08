@@ -39,7 +39,7 @@ object Api {
         if (!token.isNullOrEmpty()) builder.header("Authorization", "Bearer $token")
         http.newCall(builder.build()).execute().use { response ->
             val text = response.body?.string() ?: throw IllegalStateException("Empty server response")
-            if (!response.isSuccessful) throw IllegalStateException(runCatching { JSONObject(text).text("error") }.getOrDefault("Connection failed"))
+            if (!response.isSuccessful) { if(response.code==401)save(null);throw IllegalStateException(runCatching { JSONObject(text).text("error") }.getOrDefault("Connection failed")) }
             when { text.startsWith("[") -> JSONArray(text); text == "null" -> JSONObject.NULL; else -> JSONObject(text) }
         }
     }

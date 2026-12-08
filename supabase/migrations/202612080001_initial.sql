@@ -7,6 +7,7 @@ create table public.profiles (
  username text not null check (username ~ '^[A-Za-z][A-Za-z0-9_]{2,23}$'),
  normalized text generated always as (lower(username)) stored unique,
  disabled boolean not null default false,
+ sessions_valid_after bigint not null default 0,
  last_seen timestamptz, typing_peer uuid, typing_at timestamptz,
  created_at timestamptz not null default now()
 );
@@ -32,7 +33,7 @@ create table public.reads (user_id uuid references public.profiles, peer_id uuid
 create table public.calls (
  id uuid primary key default extensions.gen_random_uuid(), caller uuid not null references public.profiles, callee uuid not null references public.profiles,
  kind text not null check(kind in ('voice','video')), status text not null default 'ringing' check(status in ('ringing','active','ended','declined','missed')),
- transport text not null default 'direct' check(transport in ('direct','livekit')), created_at timestamptz not null default now(), updated_at timestamptz not null default now(), check(caller <> callee)
+ transport text not null default 'direct' check(transport in ('direct','livekit')), created_at timestamptz not null default now(), updated_at timestamptz not null default now(), caller_ping timestamptz not null default now(), callee_ping timestamptz not null default now(), caller_sharing boolean not null default false, callee_sharing boolean not null default false, check(caller <> callee)
 );
 create index calls_parties on public.calls(caller,callee,created_at desc);
 create table public.signals (id bigint generated always as identity primary key, call_id uuid not null references public.calls on delete cascade, sender uuid not null references public.profiles, payload jsonb not null, created_at timestamptz not null default now());
@@ -45,7 +46,7 @@ $$;
 create function public.visible_profile(p_id uuid) returns boolean language sql stable security definer set search_path='' as $$ select private.active(auth.uid()) and (p_id=auth.uid() or exists(select 1 from public.friendships where (requester=auth.uid() and recipient=p_id) or (recipient=auth.uid() and requester=p_id))) $$;
 revoke all on function public.visible_profile(uuid) from public,anon;
 grant execute on function public.visible_profile(uuid) to authenticated;
-create function public.account_active() returns boolean language sql stable security definer set search_path='' as $$ select private.active(auth.uid()) $$;
+create function public.account_active() returns boolean language sql stable security definer set search_path='' as $$ select private.active(auth.uid()) and exists(select 1 from public.profiles where id=auth.uid() and sessions_valid_after<=coalesce((auth.jwt()->>'iat')::bigint,0)) $$;
 revoke all on function public.account_active() from public,anon;
 grant execute on function public.account_active() to authenticated;
 
@@ -58,7 +59,7 @@ alter table public.calls enable row level security;
 alter table public.signals enable row level security;
 revoke all on public.profiles, public.friendships, public.blocks, public.messages, public.reads, public.calls, public.signals from anon,authenticated;
 grant select on public.profiles, public.friendships, public.blocks, public.messages, public.reads, public.calls, public.signals to authenticated;
-create policy profiles_read on public.profiles for select to authenticated using(public.visible_profile(id));
+create policy profiles_read on public.profiles for select to authenticated using(public.account_active() and public.visible_profile(id));
 create policy friendships_read on public.friendships for select to authenticated using(public.account_active() and auth.uid() in (requester,recipient));
 create policy blocks_read on public.blocks for select to authenticated using(public.account_active() and blocker=auth.uid());
 create policy messages_read on public.messages for select to authenticated using(public.account_active() and auth.uid() in (sender,recipient));
@@ -114,7 +115,7 @@ begin
  if p_body ? 'id' then item=(p_body->>'id')::uuid; end if;
  if p_action='snapshot' then
   update public.calls set status='missed',updated_at=now() where status='ringing' and created_at<now()-interval '45 seconds' and p_actor in (caller,callee);
-  update public.calls set status='ended',updated_at=now() where status='active' and updated_at<now()-interval '2 minutes' and p_actor in (caller,callee);
+  update public.calls set status='ended',updated_at=now() where status='active' and least(caller_ping,callee_ping)<now()-interval '2 minutes' and p_actor in (caller,callee);
   return jsonb_build_object(
    'me',(select to_jsonb(p)||jsonb_build_object('owner',owner_flag) from public.profiles p where id=p_actor),
    'people',coalesce((select jsonb_agg(to_jsonb(p)) from public.profiles p where p.id in (select case when requester=p_actor then recipient else requester end from public.friendships where p_actor in(requester,recipient))), '[]'::jsonb),
@@ -152,7 +153,7 @@ begin
  elsif p_action='call_start' then
   perform pg_advisory_xact_lock(hashtext('brotalk-calls'));
   if not private.friends(p_actor,peer) then raise exception 'Call unavailable'; end if;
-  update public.calls set status=case when status='ringing' then 'missed' else 'ended' end,updated_at=now() where (status='ringing' and created_at<now()-interval '45 seconds')or(status='active' and updated_at<now()-interval '2 minutes');
+  update public.calls set status=case when status='ringing' then 'missed' else 'ended' end,updated_at=now() where (status='ringing' and created_at<now()-interval '45 seconds')or(status='active' and least(caller_ping,callee_ping)<now()-interval '2 minutes');
   if exists(select 1 from public.calls where status in('ringing','active') and (p_actor in(caller,callee) or peer in(caller,callee))) then raise exception 'One of you is already in a call'; end if;
   insert into public.calls(caller,callee,kind) values(p_actor,peer,p_body->>'kind') returning * into c; return to_jsonb(c);
  elsif p_action like 'call_%' or p_action in('signal','signals') then
@@ -164,12 +165,17 @@ begin
   if not private.friends(p_actor,peer) then raise exception 'Call unavailable'; end if;
   if p_action='call_accept' then
    if c.callee<>p_actor or c.status<>'ringing' or c.created_at<now()-interval '45 seconds' then raise exception 'Call expired'; end if;
-   update public.calls set status='active',updated_at=now() where id=item returning * into c; return to_jsonb(c);
+   update public.calls set status='active',updated_at=now(),caller_ping=now(),callee_ping=now() where id=item returning * into c; return to_jsonb(c);
+  end if;
+  if p_action='call_heartbeat' then
+   if c.status='active' and least(c.caller_ping,c.callee_ping)<now()-interval '2 minutes' then update public.calls set status='ended',updated_at=now() where id=item returning * into c;
+   elsif c.status='active' then update public.calls set caller_ping=case when caller=p_actor then now() else caller_ping end,callee_ping=case when callee=p_actor then now() else callee_ping end where id=item returning * into c; end if;
+   return to_jsonb(c);
   end if;
   if c.status<>'active' then raise exception 'Call has ended'; end if;
   if p_action='call_fallback' then update public.calls set transport='livekit',updated_at=now() where id=item returning * into c; return to_jsonb(c);
   elsif p_action='call_token' then return to_jsonb(c);
-  elsif p_action='call_heartbeat' then update public.calls set updated_at=now() where id=item; return '{}';
+  elsif p_action='call_media' then update public.calls set caller_sharing=case when caller=p_actor then coalesce((p_body->>'sharing')::boolean,false) else caller_sharing end,callee_sharing=case when callee=p_actor then coalesce((p_body->>'sharing')::boolean,false) else callee_sharing end where id=item returning * into c; return to_jsonb(c);
   elsif p_action='signal' then
    if c.transport<>'direct' or octet_length((p_body->'payload')::text)>65536 then raise exception 'Invalid signal'; end if;
    insert into public.signals(call_id,sender,payload) values(item,p_actor,p_body->'payload'); return '{}';
@@ -189,7 +195,8 @@ begin
   elsif p_action='owner_revoke' then update private.invites set revoked=true where hash=p_body->>'hash'; return '{}';
   elsif p_action='owner_disable' then
    if peer=p_actor then raise exception 'Cannot disable the owner'; end if;
-   update public.profiles set disabled=(p_body->>'disabled')::boolean where id=peer;
+   update public.profiles set disabled=(p_body->>'disabled')::boolean,sessions_valid_after=extract(epoch from now())::bigint where id=peer;
+   if to_regclass('auth.sessions') is not null then execute 'delete from auth.sessions where user_id=$1' using peer; end if;
    update public.calls set status='ended',updated_at=now() where peer in(caller,callee) and status in('active','ringing');
    insert into private.audit(actor,action,target) values(p_actor,p_action,peer); return '{}';
   elsif p_action='owner_reset' then
@@ -204,7 +211,16 @@ end $$;
 
 create function public.consume_reset(p_username text,p_hash text) returns uuid language plpgsql security definer set search_path='' as $$ declare u uuid; begin
  update private.resets set used=true where hash=p_hash and not used and expires_at>now() and user_id in(select id from public.profiles where normalized=lower(p_username) and not disabled) returning user_id into u;
- if u is null then raise exception 'Reset code invalid or expired'; end if; return u;
+ if u is null then raise exception 'Reset code invalid or expired'; end if;
+ update public.profiles set sessions_valid_after=extract(epoch from now())::bigint where id=u;
+ if to_regclass('auth.sessions') is not null then execute 'delete from auth.sessions where user_id=$1' using u; end if;
+ return u;
+end $$;
+create function public.validate_session(p_user uuid,p_issued bigint) returns boolean language sql stable security definer set search_path='' as $$ select exists(select 1 from public.profiles where id=p_user and not disabled and sessions_valid_after<=p_issued) $$;
+create function public.invalidate_sessions(p_user uuid) returns void language plpgsql security definer set search_path='' as $$ begin
+ update public.profiles set sessions_valid_after=extract(epoch from now())::bigint where id=p_user;
+ if to_regclass('auth.sessions') is not null then execute 'delete from auth.sessions where user_id=$1' using p_user; end if;
+ update public.calls set status='ended',updated_at=now() where p_user in(caller,callee) and status in('ringing','active');
 end $$;
 create function public.push_devices(p_user uuid) returns setof text language sql security definer set search_path='' as $$ select token from private.devices where user_id=p_user $$;
 create function public.maintenance() returns void language plpgsql security definer set search_path='' as $$ begin
@@ -214,6 +230,6 @@ create function public.maintenance() returns void language plpgsql security defi
  delete from private.devices where updated_at<now()-interval '90 days';
 end $$;
 revoke all on all functions in schema public from public,anon;
-revoke all on function public.rate_limit(text,int,int),public.reserve_registration(text,text,boolean),public.finish_registration(text,uuid,boolean),public.cancel_registration(text),public.command(uuid,text,jsonb),public.consume_reset(text,text),public.push_devices(uuid),public.maintenance() from authenticated;
+revoke all on function public.rate_limit(text,int,int),public.reserve_registration(text,text,boolean),public.finish_registration(text,uuid,boolean),public.cancel_registration(text),public.command(uuid,text,jsonb),public.consume_reset(text,text),public.push_devices(uuid),public.maintenance(),public.validate_session(uuid,bigint),public.invalidate_sessions(uuid) from authenticated;
 grant execute on all functions in schema public to service_role;
 grant execute on function public.visible_profile(uuid),public.account_active() to authenticated;

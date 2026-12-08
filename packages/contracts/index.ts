@@ -2,7 +2,7 @@ export interface Profile { id: string; username: string; disabled: boolean; last
 export interface Friendship { id: string; requester: string; recipient: string; status: 'pending' | 'accepted' }
 export interface Message { id: string; sender: string; recipient: string; body: string; created_at: string; pending?: boolean; failed?: boolean }
 export type CallStatus = 'ringing' | 'active' | 'ended' | 'declined' | 'missed';
-export interface Call { id: string; caller: string; callee: string; kind: 'voice' | 'video'; status: CallStatus; transport: 'direct' | 'livekit'; created_at: string; updated_at: string }
+export interface Call { id: string; caller: string; callee: string; kind: 'voice' | 'video'; status: CallStatus; transport: 'direct' | 'livekit'; created_at: string; updated_at: string; caller_sharing?:boolean; callee_sharing?:boolean }
 export interface Snapshot { me: Profile; people: Profile[]; friends: Friendship[]; blocks: string[]; unread: Record<string, number>; calls: Call[] }
 export interface Session { access_token: string; refresh_token: string; expires_at: number; user: { id: string } }
 export interface Signal { id: number; sender: string; payload: { type: string; sdp?: string; candidate?: RTCIceCandidateInit; stream?: string; source?: string } }

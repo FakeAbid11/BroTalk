@@ -42,6 +42,7 @@ class CallEngine(private val context: Context, val id: String, private val calle
     private var screenHelper: SurfaceTextureHelper? = null
     private var remoteCamera: VideoTrack? = null
     private var remoteScreen: VideoTrack? = null
+    private var remoteSharing=false
     private var room: Room? = null
     private var lkCamera: io.livekit.android.room.track.VideoTrack? = null
     private var lkScreen: io.livekit.android.room.track.VideoTrack? = null
@@ -127,10 +128,10 @@ class CallEngine(private val context: Context, val id: String, private val calle
             }
             scheduleFallback(14000)
         }
-        scope.launch { while(isActive && !stopped) { delay(20000); runCatching { Api.call("call_heartbeat",obj("id" to id)) } } }
+        scope.launch { while(isActive && !stopped) { delay(20000); runCatching { update(Api.call("call_heartbeat",obj("id" to id)) as JSONObject) } } }
     }
-    private fun scheduleFallback(ms: Long) { fallbackJob?.cancel(); fallbackJob=scope.launch { delay(ms); if(!connected && !stopped) { runCatching { Api.call("call_fallback",obj("id" to id)); fallback() }.onFailure { error=it.message ?: "Fallback unavailable" } } } }
-    fun update(call: JSONObject) { if(call.text("transport")=="livekit" && transport!="livekit" && !switching) launch { fallback() } }
+    private fun scheduleFallback(ms: Long) { fallbackJob?.cancel(); fallbackJob=scope.launch { delay(ms); if(!connected && !stopped) { runCatching { Api.call("call_fallback",obj("id" to id)); launch { fallback() } }.onFailure { error=it.message ?: "Fallback unavailable" } } } }
+    fun update(call: JSONObject) { if(call.text("status")!="active"){stop();return};val shared=call.optBoolean(if(caller)"callee_sharing"else"caller_sharing");if(shared!=remoteSharing){remoteSharing=shared;renderVersion++};if(call.text("transport")=="livekit" && transport!="livekit" && !switching) launch { fallback() } }
     private suspend fun signal(payload: JSONObject) { Api.call("signal",obj("id" to id,"payload" to payload)) }
     private suspend fun createSdp(offer: Boolean): SessionDescription = suspendCancellableCoroutine { c ->
         val observer=object:SdpObserver { override fun onCreateSuccess(s:SessionDescription?) { if(c.isActive) if(s!=null)c.resume(s) else c.resumeWithException(IllegalStateException("No session description")) };override fun onCreateFailure(e:String?){if(c.isActive)c.resumeWithException(IllegalStateException(e))};override fun onSetSuccess(){};override fun onSetFailure(e:String?){} }
@@ -182,7 +183,7 @@ class CallEngine(private val context: Context, val id: String, private val calle
     fun toggleMute(){muted=!muted;audio?.setEnabled(!muted);room?.let { launch { it.localParticipant.setMicrophoneEnabled(!muted) } }}
     @Suppress("DEPRECATION") fun toggleSpeaker(){speaker=!speaker;manager.isSpeakerphoneOn=speaker}
     suspend fun share(data: Intent, width: Int, fps: Int) {
-        if(room!=null) { room!!.localParticipant.setScreenShareEnabled(true,ScreenCaptureParams(data));sharing=true;return }
+        if(room!=null) { room!!.localParticipant.setScreenShareEnabled(true,ScreenCaptureParams(data));sharing=true;Api.call("call_media",obj("id" to id,"sharing" to true));return }
         ContextCompat.startForegroundService(context,Intent(context,CallService::class.java).putExtra("projection",true))
         delay(250)
         screenCapturer=ScreenCapturerAndroid(data,object: MediaProjection.Callback(){override fun onStop(){launch { stopShare() }}})
@@ -192,13 +193,13 @@ class CallEngine(private val context: Context, val id: String, private val calle
         val metrics=context.resources.displayMetrics;val ratio=metrics.heightPixels.toDouble()/metrics.widthPixels
         screenCapturer!!.startCapture(width,(width*ratio).toInt(),fps)
         screenTrack=factory!!.createVideoTrack("screen",screenSource)
-        transceivers[2].sender.setTrack(screenTrack,false);sharing=true
+        transceivers[2].sender.setTrack(screenTrack,false);sharing=true;Api.call("call_media",obj("id" to id,"sharing" to true))
     }
     suspend fun stopShare(){
         if(room!=null)room!!.localParticipant.setScreenShareEnabled(false)
         transceivers.getOrNull(2)?.sender?.setTrack(null,false)
         val capturer=screenCapturer;screenCapturer=null;runCatching { capturer?.stopCapture() };capturer?.dispose()
-        screenTrack?.dispose();screenTrack=null;screenSource?.dispose();screenSource=null;screenHelper?.dispose();screenHelper=null;sharing=false
+        screenTrack?.dispose();screenTrack=null;screenSource?.dispose();screenSource=null;screenHelper?.dispose();screenHelper=null;sharing=false;runCatching{Api.call("call_media",obj("id" to id,"sharing" to false))}
     }
     fun attach(renderer: SurfaceViewRenderer, local: Boolean): () -> Unit {
         val r=room
@@ -209,7 +210,7 @@ class CallEngine(private val context: Context, val id: String, private val calle
             return { runCatching { track?.removeRenderer(renderer) }; renderer.release() }
         }
         renderer.init(egl?.eglBaseContext,null);renderer.setEnableHardwareScaler(true)
-        val track=if(local)cameraTrack else remoteScreen ?: remoteCamera
+        val track=if(local)cameraTrack else if(remoteSharing)remoteScreen else remoteCamera
         track?.addSink(renderer)
         return { runCatching { track?.removeSink(renderer) };renderer.release() }
     }

@@ -1,4 +1,4 @@
-import type { Call, Signal } from '../../../../packages/contracts';
+import type { Call, Signal } from '../../../packages/contracts';
 import { api } from './api';
 
 export type MediaState = { local: MediaStream; remote: MediaStream; screen: MediaStream; status: string; muted: boolean; camera: boolean; sharing: boolean };
@@ -38,8 +38,10 @@ export class CallMedia {
       this.pc.onicecandidate=e=>{if(e.candidate)void this.signal({type:'ice',candidate:e.candidate.toJSON()}).catch(()=>{});};
       this.pc.ontrack=e=>{
         const target=e.transceiver.mid==='2'?this.screen:this.remote;
-        if(!target.getTrackById(e.track.id))target.addTrack(e.track);
-        e.track.onunmute=()=>this.emit(); e.track.onended=()=>{target.removeTrack(e.track);this.emit();};this.emit();
+        const add=()=>{if(!target.getTrackById(e.track.id))target.addTrack(e.track);this.emit();};
+        const remove=()=>{target.removeTrack(e.track);this.emit();};
+        e.track.onunmute=add; e.track.onmute=remove; e.track.onended=remove;
+        if(!e.track.muted)add();
       };
       this.pc.onconnectionstatechange=()=>{
         if(this.pc?.connectionState==='connected'){clearTimeout(this.fallbackTimer);this.status='Connected directly';this.emit();}
@@ -67,7 +69,7 @@ export class CallMedia {
     } catch { /* Retry transient signaling failures without restarting capture. */ }
     if(!this.stopped&&!this.room)this.poll=setTimeout(()=>void this.readSignals(),1400);
   }
-  async update(call:Call){this.call=call;if(call.transport==='livekit'&&!this.room&&!this.switching)await this.fallback();}
+  async update(call:Call){this.call=call;if(call.status!=='active'){this.stop();return;}if(call.transport==='livekit'&&!this.room&&!this.switching)await this.fallback();}
   private async fallback(){
     if(this.stopped||this.switching)return;this.switching=true;clearTimeout(this.poll);clearTimeout(this.fallbackTimer);this.pc?.close();this.pc=undefined;
     this.remote.getTracks().forEach(t=>this.remote.removeTrack(t));this.screen.getTracks().forEach(t=>this.screen.removeTrack(t));this.status='Connecting through fallback…';this.emit();
@@ -113,10 +115,10 @@ export class CallMedia {
       const params=this.transceivers[2].sender.getParameters();if(params.encodings.length){params.encodings[0].maxBitrate=resolution===3840?16000000:resolution===1920?8000000:3000000;await this.transceivers[2].sender.setParameters(params);}
       if(stream.getAudioTracks()[0])await this.transceivers[3].sender.replaceTrack(stream.getAudioTracks()[0]);
     }
-    if(this.room)await this.publishScreen();this.emit();
+    if(this.room)await this.publishScreen();await api('call_media',{id:this.call.id,sharing:true});this.emit();
   }
   private async publishScreen(){const sdk=await import('livekit-client');if(!this.capture||!this.room)return;for(const track of this.capture.getTracks())await this.room.localParticipant.publishTrack(track,{source:track.kind==='video'?sdk.Track.Source.ScreenShare:sdk.Track.Source.ScreenShareAudio,simulcast:false,videoEncoding:{maxBitrate:12000000,maxFramerate:60}});}
-  async stopShare(){const stream=this.capture;this.capture=undefined;if(this.pc){await this.transceivers[2].sender.replaceTrack(null);await this.transceivers[3].sender.replaceTrack(null);}for(const t of stream?.getTracks()||[]){if(this.room)await this.room.localParticipant.unpublishTrack(t);t.stop();}this.emit();}
+  async stopShare(){const stream=this.capture;this.capture=undefined;if(this.pc){await this.transceivers[2].sender.replaceTrack(null);await this.transceivers[3].sender.replaceTrack(null);}for(const t of stream?.getTracks()||[]){if(this.room)await this.room.localParticipant.unpublishTrack(t);t.stop();}await api('call_media',{id:this.call.id,sharing:false}).catch(()=>{});this.emit();}
   async switchDevice(kind:'audioinput'|'videoinput',deviceId:string){
     const stream=await navigator.mediaDevices.getUserMedia(kind==='audioinput'?{audio:{deviceId:{exact:deviceId}},video:false}:{audio:false,video:{deviceId:{exact:deviceId}}});
     const track=stream.getTracks()[0];if(this.stopped){track.stop();return;}
