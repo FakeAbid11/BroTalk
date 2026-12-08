@@ -35,5 +35,5 @@ jobs:
           node-version: "22"
       - uses: supabase/setup-cli@v1
         with:
-          version: latest
+          version: 3.5.0
       - run: node scripts/deploy.mjs

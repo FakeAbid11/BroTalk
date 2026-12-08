@@ -47,7 +47,7 @@ if (linked.status !== 0) {
     "Could not link Supabase project. Check project reference, DB password, and deployment-token permissions.",
   );
 }
-const pushed = spawnSync("supabase", ["db", "push", "--yes"], {
+const pushed = spawnSync("supabase", ["db", "push", `--remote=${ref}`, "--yes"], {
   stdio: "pipe",
   encoding: "utf8",
   shell: process.platform === "win32",
@@ -68,7 +68,7 @@ if (secrets.some((s) => !s.value))
 await management("secrets", "POST", secrets);
 const deployed = spawnSync(
   "supabase",
-  ["functions", "deploy", "api", "--project-ref", ref, "--no-verify-jwt"],
+  ["functions", "deploy", "api", `--remote=${ref}`, "--use-api", "--no-verify-jwt"],
   { stdio: "pipe", encoding: "utf8", shell: process.platform === "win32" },
 );
 if (deployed.status !== 0) {
