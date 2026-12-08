@@ -1,8 +1,11 @@
-import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.89.0";
 import { AccessToken, RoomServiceClient } from "npm:livekit-server-sdk@2.15.0";
 import { SignJWT, importPKCS8, decodeJwt } from "npm:jose@6.1.3";
 import { internalEmail, password, username } from "./validation.ts";
+
+declare const EdgeRuntime: {
+  waitUntil<T>(promise: Promise<T>): Promise<T>;
+};
 
 const url = Deno.env.get("SUPABASE_URL")!;
 const keys = (name: string, legacy: string) => {

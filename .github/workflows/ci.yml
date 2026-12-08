@@ -97,6 +97,7 @@ jobs:
           workspaces: apps/windows/src-tauri -> target
       - run: npm ci
       - run: npm run build:web
+      - run: npx tauri icon packages/design/icon.svg --output apps/windows/src-tauri/icons
       - run: cargo test --manifest-path apps/windows/src-tauri/Cargo.toml
       - run: npx tauri build
         working-directory: apps/windows
