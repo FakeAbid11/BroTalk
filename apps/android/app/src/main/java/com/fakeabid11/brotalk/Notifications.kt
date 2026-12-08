@@ -46,7 +46,8 @@ class CallService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == "END") { CallEngine.current?.hangup(); stopSelf(); return START_NOT_STICKY }
         if(intent?.hasExtra("projection")==true)projecting=intent.getBooleanExtra("projection",false)
-        val type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or (if(ContextCompat.checkSelfPermission(this,Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED) ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0) or (if(projecting) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION else 0)
+        var type = if(Build.VERSION.SDK_INT>=30)ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or (if(ContextCompat.checkSelfPermission(this,Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED) ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0)else 0
+        if(projecting&&Build.VERSION.SDK_INT>=29)type=type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
         if (Build.VERSION.SDK_INT >= 29) startForeground(10, callNotification(this), type) else startForeground(10, callNotification(this))
         return START_NOT_STICKY
     }

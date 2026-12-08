@@ -2,6 +2,8 @@ package com.fakeabid11.brotalk
 
 import android.content.Context
 import android.content.Intent
+import android.Manifest
+import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.media.projection.MediaProjection
 import android.os.Build
@@ -195,6 +197,7 @@ class CallEngine(private val context: Context, val id: String, private val calle
     fun toggleMute(){muted=!muted;audio?.setEnabled(!muted);room?.let { launch { it.localParticipant.setMicrophoneEnabled(!muted) } }}
     @Suppress("DEPRECATION") fun toggleSpeaker(){speaker=!speaker;manager.isSpeakerphoneOn=speaker}
     suspend fun share(data: Intent, width: Int, fps: Int, deviceAudio: Boolean = false) {
+        check(ContextCompat.checkSelfPermission(context,Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED){"Microphone permission is required for screen sharing during a call"}
         val metrics=context.resources.displayMetrics
         val dimensions=CallPolicy.captureDimensions(metrics.widthPixels,metrics.heightPixels,width)
         if(room!=null) {

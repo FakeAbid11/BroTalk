@@ -99,7 +99,7 @@ jobs:
       - run: npm ci
       - run: npm run build:web
       - run: npx tauri icon packages/design/icon.svg --output apps/windows/src-tauri/icons
-      - run: cargo test --manifest-path apps/windows/src-tauri/Cargo.toml
+      - run: cargo test --locked --manifest-path apps/windows/src-tauri/Cargo.toml
       - uses: actions/upload-artifact@v4
         if: always()
         with:

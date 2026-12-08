@@ -150,7 +150,41 @@ class MainActivity : ComponentActivity() {
     }},confirmButton={TextButton(onClick={modal=""}){Text("Done")}})
     if(modal=="settings"){
         var old by remember {mutableStateOf("")};var new by remember {mutableStateOf("")}
-        AlertDialog(onDismissRequest={modal=""},title={Text("Settings")},text={LazyColumn{item{Text("Signed in as ${me?.text("username")}");Text("Change password",fontWeight=FontWeight.Bold,modifier=Modifier.padding(top=20.dp));OutlinedTextField(old,{old=it},label={Text("Current password")},visualTransformation=PasswordVisualTransformation());OutlinedTextField(new,{new=it},label={Text("New password")},visualTransformation=PasswordVisualTransformation());TextButton(onClick={run {Api.call("password",obj("current_password" to old,"password" to new));modal=""}}){Text("Change password")};Text("Blocked users",fontWeight=FontWeight.Bold,modifier=Modifier.padding(top=16.dp))};val blocks=snapshot?.optJSONArray("blocks")?:JSONArray();items((0 until blocks.length()).map {blocks.getString(it)}){id->Row(verticalAlignment=Alignment.CenterVertically){Text(people.find {it.text("id")==id}?.text("username")?:id.take(8),Modifier.weight(1f));TextButton(onClick={run {Api.call("unblock",obj("peer" to id));refresh()}}){Text("Unblock")}};item{TextButton(onClick={run {CallEngine.current?.stop();Api.logout();signedIn=false;snapshot=null;peer=null;modal=""}}){Icon(Icons.AutoMirrored.Filled.ExitToApp,null);Text(" Log out")};Text("BroTalk 0.1.0",fontSize=11.sp,color=Color.Gray)}}},confirmButton={TextButton(onClick={modal=""}){Text("Done")}})
+        AlertDialog(
+            onDismissRequest={modal=""},
+            title={Text("Settings")},
+            text={
+                LazyColumn {
+                    item {
+                        Text("Signed in as ${me?.text("username")}")
+                        Text("Change password",fontWeight=FontWeight.Bold,modifier=Modifier.padding(top=20.dp))
+                        OutlinedTextField(old,{old=it},label={Text("Current password")},visualTransformation=PasswordVisualTransformation())
+                        OutlinedTextField(new,{new=it},label={Text("New password")},visualTransformation=PasswordVisualTransformation())
+                        TextButton(onClick={run {Api.call("password",obj("current_password" to old,"password" to new));modal=""}}) {
+                            Text("Change password")
+                        }
+                        Text("Blocked users",fontWeight=FontWeight.Bold,modifier=Modifier.padding(top=16.dp))
+                    }
+                    val blocks=snapshot?.optJSONArray("blocks")?:JSONArray()
+                    items((0 until blocks.length()).map {blocks.getString(it)}) { id ->
+                        Row(verticalAlignment=Alignment.CenterVertically) {
+                            Text(people.find {it.text("id")==id}?.text("username")?:id.take(8),Modifier.weight(1f))
+                            TextButton(onClick={run {Api.call("unblock",obj("peer" to id));refresh()}}) {
+                                Text("Unblock")
+                            }
+                        }
+                    }
+                    item {
+                        TextButton(onClick={run {CallEngine.current?.stop();Api.logout();signedIn=false;snapshot=null;peer=null;modal=""}}) {
+                            Icon(Icons.AutoMirrored.Filled.ExitToApp,null)
+                            Text(" Log out")
+                        }
+                        Text("BroTalk 0.1.0",fontSize=11.sp,color=Color.Gray)
+                    }
+                }
+            },
+            confirmButton={TextButton(onClick={modal=""}){Text("Done")}}
+        )
     }
 }
 @Composable private fun CallPanel(call:JSONObject,me:String,people:List<JSONObject>,activity:MainActivity,onRefresh:()->Unit,onError:(String)->Unit){
