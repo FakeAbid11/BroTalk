@@ -1,12 +1,11 @@
-BroTalk v0.1.4 improves microphone mute on Android and Windows. Update both apps to receive each platform's fixes. Install the APK over your existing app using the same signing identity.
+BroTalk v0.1.5 polishes the Android and Windows interfaces around the same graphite surfaces, periwinkle accent, and two-line speech-bubble mark. Install the APK over your existing app using the same signing identity.
 
-- Android silences microphone capture and checks the outgoing audio track when muting. Incoming audio remains audible.
-- Windows preserves mute when microphone access completes, the call switches to fallback, or the microphone device changes.
-- Microphone changes are serialized and checked across connection changes. Controls show pending changes and report failures; a failed unmute keeps the microphone silent.
-- If the app cannot safely silence outgoing microphone audio, it stops local call media before requesting that the call end.
-- Retain the Android call synchronization, foreground ringtone/vibration, and full-screen layout from previous updates.
+- Consistent spacing, readable secondary text, restrained typography, and clearer buttons across login, friends, messages, settings, and calls.
+- Android forms scroll when space is limited, with native touch targets and clearer call controls.
+- Windows improves call-stage proportions, keyboard focus, small-window layout, and microphone status presentation.
+- The existing microphone mute, call synchronization, ringtone/vibration, and screen-sharing behavior are retained.
 
-Automated regression checks cover microphone state and transitions with simulated audio adapters. Real phone/laptop audibility, reconnects, device audio, ringtone, and operating-system notification behavior still require device verification. The reported Android direct-call mute failure has not been reproduced on a physical device by the developer.
+Automated regression checks cover microphone state and transitions with simulated audio adapters. CI interface previews use fixture data and simulated media; they do not establish physical call quality. Real phone/laptop audibility, reconnects, device audio, ringtone, operating-system notification behavior, and Android device layouts still require device verification.
 
 BroTalk brings invitation-only accounts, friends, private text conversations, voice/video calling, and screen sharing to Windows and Android.
 

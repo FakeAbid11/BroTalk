@@ -33,7 +33,7 @@ jobs:
           path: ci/android-signing.enc.json
           retention-days: 3
   checks:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     services:
       postgres:
@@ -69,6 +69,20 @@ jobs:
           LIVEKIT_API_SECRET: ${{ secrets.LIVEKIT_API_SECRET }}
           OWNER_SETUP_CODE: ${{ secrets.OWNER_SETUP_CODE }}
       - run: npm run build:web
+      - name: Capture isolated interface previews
+        run: |
+          npm install --prefix "$RUNNER_TEMP/brotalk-ui-preview" --no-package-lock --no-audit --no-fund playwright@1.57.0
+          "$RUNNER_TEMP/brotalk-ui-preview/node_modules/.bin/playwright" install --with-deps chromium
+          node scripts/ui-preview.mjs
+        env:
+          UI_PLAYWRIGHT_ROOT: ${{ runner.temp }}/brotalk-ui-preview
+          UI_PREVIEW_OUTPUT: ${{ runner.temp }}/brotalk-ui-previews
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: interface-previews
+          path: ${{ runner.temp }}/brotalk-ui-previews
+          retention-days: 3
       - name: Verify database permissions and transactions
         run: |
           psql -h localhost -U postgres -v ON_ERROR_STOP=1 -f tests/database-setup.sql
