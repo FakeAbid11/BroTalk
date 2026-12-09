@@ -248,13 +248,24 @@ async function nativeDialogFocus(page, title) {
   await dialog.waitFor();
   assert.equal(await dialog.evaluate((element) => element instanceof HTMLDialogElement && element.open && element.matches(":modal")), true, `${title} uses the native modal top layer`);
   await dialog.getByRole("button", { name: "Close", exact: true }).focus();
+  await page.locator(".rail button").first().evaluate((element) => element.focus());
+  assert.equal(await dialog.evaluate((element) => element.contains(document.activeElement)), true, `${title} makes background controls inert`);
+  const assertTabFocus = async (key) => {
+    await page.keyboard.press(key);
+    // Chromium can hand one Tab stop to browser chrome at the native dialog
+    // boundary. The document reports body there; background controls stay inert.
+    if (await page.evaluate(() => document.activeElement === document.body)) await page.keyboard.press(key);
+    const focus = await dialog.evaluate((element) => ({
+      contained: element.contains(document.activeElement),
+      active: document.activeElement?.outerHTML.slice(0, 240),
+    }));
+    assert.equal(focus.contained, true, `${title} contains ${key} focus: ${focus.active}`);
+  };
   const stops = await dialog.locator("button, input, select, textarea, a[href]").count();
   for (let index = 0; index < stops + 2; index++) {
-    await page.keyboard.press("Tab");
-    assert.equal(await dialog.evaluate((element) => element.contains(document.activeElement)), true, `${title} contains keyboard focus`);
+    await assertTabFocus("Tab");
   }
-  await page.keyboard.press("Shift+Tab");
-  assert.equal(await dialog.evaluate((element) => element.contains(document.activeElement)), true, `${title} contains reverse keyboard focus`);
+  await assertTabFocus("Shift+Tab");
   return dialog;
 }
 async function escapeAndRestore(page, title, opener) {

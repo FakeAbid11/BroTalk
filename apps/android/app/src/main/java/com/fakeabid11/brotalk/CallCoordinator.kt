@@ -41,6 +41,7 @@ internal class CallCoordinator(
     private var poll: Job? = null
     private var operation: Job? = null
     private var generation = 0L
+    private val cleanupStarted = mutableSetOf<String>()
     private var lastHeartbeat = 0L
     private val worker = scope.launch { for (command in commands) command() }
 
@@ -146,7 +147,7 @@ internal class CallCoordinator(
     }
 
     private fun cleanup(id: String) {
-        if (id.isEmpty()) return
+        if (id.isEmpty() || !cleanupStarted.add(id)) return
         CallRuntime.dismissed += id
         CallRuntime.cleanup(scope, session, id, request) { saveMarker(null) }
     }
