@@ -21,15 +21,26 @@ import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 import java.io.IOException
 import kotlin.coroutines.resumeWithException
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 fun obj(vararg pairs: Pair<String, Any?>) = JSONObject().apply { pairs.forEach { put(it.first, it.second ?: JSONObject.NULL) } }
 fun JSONArray.objects(): List<JSONObject> = (0 until length()).map { getJSONObject(it) }
 fun JSONObject.text(key: String) = optString(key).takeUnless { it == "null" } ?: ""
 internal data class ApiSession(val value: JSONObject?, val revision: Long)
+internal class ApiRevision(val revision: Long) : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<ApiRevision>
+}
 object Api {
     private lateinit var preferences: android.content.SharedPreferences
     private val http = OkHttpClient.Builder().callTimeout(30, TimeUnit.SECONDS).build()
     private val mutex = Mutex()
+    private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile private var credentials = ApiSession(null, 0)
     val session: JSONObject? get() = credentials.value
     val sessionRevision: Long get() = credentials.revision
@@ -39,12 +50,15 @@ object Api {
         if (::preferences.isInitialized) return
         val key = MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build()
         preferences = EncryptedSharedPreferences.create(context, "credentials", key, EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV, EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM)
-        credentials = ApiSession(runCatching { preferences.getString("session", null)?.let(::JSONObject) }.getOrNull(), 0)
+        val revision = preferences.getLong("revision", 0) + 1
+        credentials = ApiSession(runCatching { preferences.getString("session", null)?.let(::JSONObject) }.getOrNull(), revision)
+        preferences.edit().putLong("revision", revision).commit()
     }
     @Synchronized private fun save(value: JSONObject?, newLogin: Boolean = false) {
         val changed = newLogin || session?.optJSONObject("user")?.text("id") != value?.optJSONObject("user")?.text("id")
         credentials = ApiSession(value, sessionRevision + if (changed) 1 else 0)
-        preferences.edit().putString("session", value?.toString()).apply()
+        preferences.edit().putString("session", value?.toString()).putLong("revision", sessionRevision).apply()
+        if (changed) CallRuntime.sessionChanged()
     }
     @Synchronized private fun saveIfCurrent(value: JSONObject?, revision: Long) {
         if (sessionRevision != revision) throw CancellationException("Session changed")
@@ -73,8 +87,19 @@ object Api {
             when { text.startsWith("[") -> JSONArray(text); text == "null" -> JSONObject.NULL; else -> JSONObject(text) }
         }
     }
-    suspend fun call(action: String, body: JSONObject = JSONObject()): Any {
-        val revision = sessionRevision
+    internal var requestOverride: (suspend (String, JSONObject, Long) -> Any)? = null
+    internal var authOverride: (suspend (String, String, String, String) -> JSONObject)? = null
+    internal fun setTestSession(value: JSONObject?) { check(BuildConfig.DEBUG); save(value, newLogin = true) }
+    suspend fun call(action: String, body: JSONObject = JSONObject()): Any =
+        callAt(currentCoroutineContext()[ApiRevision]?.revision ?: sessionRevision, action, body)
+    suspend fun callAt(revision: Long, action: String, body: JSONObject = JSONObject()): Any {
+        sessionFor(revision) ?: throw CancellationException("Session ended")
+        requestOverride?.let { handler ->
+            check(BuildConfig.DEBUG)
+            val result = handler(action, body, revision)
+            sessionFor(revision) ?: throw CancellationException("Session ended")
+            return result
+        }
         mutex.withLock {
             val saved = sessionFor(revision)
             if (saved != null && saved.optLong("expires_at") * 1000 < System.currentTimeMillis() + 60000) {
@@ -89,8 +114,25 @@ object Api {
         return result
     }
     suspend fun auth(action: String, username: String, password: String, code: String) {
-        val result = raw(action, obj("username" to username, "password" to password, "code" to code)) as JSONObject
+        val revision = sessionRevision
+        val result = authOverride?.let { check(BuildConfig.DEBUG); it(action, username, password, code) }
+            ?: raw(action, obj("username" to username, "password" to password, "code" to code)) as JSONObject
+        if (revision != sessionRevision) throw CancellationException("Session changed")
         result.optJSONObject("session")?.let { save(it, newLogin = true) }
     }
-    suspend fun logout() { runCatching { call("logout") }; save(null) }
+    suspend fun logout() {
+        val old = sessionSnapshot()
+        val token = old.value?.text("access_token")
+        val handler = requestOverride
+        // Invalidate in-flight work before a slow or unreachable logout endpoint.
+        save(null)
+        cleanupScope.launch {
+            withTimeoutOrNull(10_000) {
+                runCatching {
+                    if (BuildConfig.DEBUG && handler != null) handler("logout", JSONObject(), old.revision)
+                    else if (!token.isNullOrEmpty()) raw("logout", JSONObject(), token, old.revision)
+                }
+            }
+        }
+    }
 }

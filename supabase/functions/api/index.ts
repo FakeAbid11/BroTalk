@@ -314,7 +314,7 @@ Deno.serve(async (req) => {
         { headers },
       );
     }
-    if (action === "send" || action === "call_start") {
+    if (action === "send" || (action === "call_start" && result.status === "ringing")) {
       const recipient = action === "send" ? body.peer : result.callee;
       const job = push(
         recipient,

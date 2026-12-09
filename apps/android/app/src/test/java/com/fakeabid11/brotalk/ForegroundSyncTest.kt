@@ -165,8 +165,48 @@ class ForegroundSyncTest {
             assertEquals(2, messages)
             sync.requestMessages()
             runCurrent()
+            assertEquals(2, messages)
+            advanceTimeBy(250)
+            runCurrent()
             assertEquals(3, messages)
             assertEquals(13, snapshots)
+        } finally { sync.close() }
+    }
+
+    @Test fun messageHintsAreCoalescedAndNeverExceedFourPagesPerSecond() = runTest {
+        var messages = 0
+        val sync = ForegroundSync(this, snapshot = {}, messages = { messages++ }, onError = { throw AssertionError(it) }, ringing = { false })
+        try {
+            runCurrent()
+            repeat(100) { sync.requestMessages() }
+            advanceTimeBy(249)
+            runCurrent()
+            assertEquals(1, messages)
+            advanceTimeBy(1)
+            runCurrent()
+            assertEquals(2, messages)
+            repeat(100) { sync.requestMessages() }
+            advanceTimeBy(250)
+            runCurrent()
+            assertEquals(3, messages)
+        } finally { sync.close() }
+    }
+
+    @Test fun failedMessagePageBacksOffDespiteContinuousHints() = runTest {
+        val times = mutableListOf<Long>()
+        val sync = ForegroundSync(this, snapshot = {}, messages = {
+            times += testScheduler.currentTime
+            throw IllegalStateException("offline")
+        }, onError = {}, ringing = { false })
+        try {
+            runCurrent()
+            repeat(100) { sync.requestMessages() }
+            advanceTimeBy(999)
+            runCurrent()
+            assertEquals(listOf(0L), times)
+            advanceTimeBy(2_001)
+            runCurrent()
+            assertEquals(listOf(0L, 1_000L, 3_000L), times)
         } finally { sync.close() }
     }
 

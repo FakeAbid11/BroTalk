@@ -1,0 +1,222 @@
+package com.fakeabid11.brotalk
+
+import android.content.Context
+import android.content.Intent
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
+import org.json.JSONObject
+import java.util.UUID
+
+internal data class CallSession(val actor: String, val revision: Long) {
+    fun isCurrent() = actor.isNotEmpty() && Api.session != null && Api.me == actor && Api.sessionRevision == revision
+    companion object { fun capture() = CallSession(Api.me, Api.sessionRevision) }
+}
+
+internal interface OwnedCallMedia {
+    val engine: CallEngine? get() = null
+    fun start(transport: String)
+    fun update(call: JSONObject)
+    fun stop()
+}
+
+/** Service-owned actor. Network completions reenter its queue; End never waits on them. */
+internal class CallCoordinator(
+    private val scope: CoroutineScope,
+    val session: CallSession,
+    private val request: suspend (String, JSONObject) -> Any,
+    private val makeMedia: (JSONObject) -> OwnedCallMedia,
+    private val saveMarker: (String?) -> Unit,
+    private val finished: () -> Unit,
+    private val reportError: (String) -> Unit,
+) {
+    var call by mutableStateOf<JSONObject?>(null); private set
+    var media by mutableStateOf<OwnedCallMedia?>(null); private set
+    var closed by mutableStateOf(false); private set
+    var ownedId: String = ""; private set
+    private val commands = Channel<() -> Unit>(Channel.UNLIMITED)
+    private var poll: Job? = null
+    private var operation: Job? = null
+    private var generation = 0L
+    private var lastHeartbeat = 0L
+    private val worker = scope.launch { for (command in commands) command() }
+
+    private fun enqueue(block: () -> Unit) { commands.trySend(block) }
+    fun begin(action: String, body: JSONObject) = enqueue {
+        if (closed || operation != null || !session.isCurrent()) return@enqueue
+        val version = ++generation
+        // Acceptance already identifies the owned call, including a lost response.
+        ownedId = body.text("id")
+        ownedId.takeIf(String::isNotEmpty)?.let(saveMarker)
+        operation = scope.launch {
+            try {
+                val result = withTimeout(10_000) { request(action, body) as JSONObject }
+                enqueue {
+                    if (closed || version != generation || !session.isCurrent()) {
+                        cleanup(result.text("id"))
+                    } else {
+                        saveMarker(result.text("id"))
+                        ownedId = result.text("id")
+                        apply(result)
+                        startPolling()
+                        CallAlerts.actionSucceeded(result.text("id"))
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                if (cancelled is TimeoutCancellationException) enqueue { fail("The call request timed out", body.text("id")) }
+                else enqueue { if (!closed) endNow(body.text("id")) }
+            } catch (error: Exception) {
+                enqueue { fail(error.message ?: "Call unavailable", body.text("id")) }
+            }
+        }
+    }
+
+    private fun startPolling() {
+        if (poll != null) return
+        poll = scope.launch {
+            while (isActive && !closed) {
+                delay(2_000)
+                if (!session.isCurrent()) { end(); break }
+                val id = call?.text("id") ?: continue
+                try {
+                    val snapshot = withTimeout(6_000) { request("snapshot", JSONObject()) as JSONObject }
+                    val updated = snapshot.optJSONArray("calls")?.objects()?.find { it.text("id") == id }
+                    enqueue {
+                        if (!closed && session.isCurrent() && call?.text("id") == id) {
+                            if (updated == null) endNow(id, notifyServer = false) else apply(updated)
+                        }
+                    }
+                    if (call?.text("status") == "active" && System.currentTimeMillis() - lastHeartbeat >= 20_000) {
+                        lastHeartbeat = System.currentTimeMillis()
+                        val heartbeat = withTimeout(6_000) { request("call_heartbeat", obj("id" to id)) as JSONObject }
+                        enqueue { if (!closed && call?.text("id") == id && session.isCurrent()) apply(heartbeat) }
+                    }
+                } catch (cancelled: CancellationException) {
+                    if (cancelled !is TimeoutCancellationException) throw cancelled
+                } catch (_: Exception) { /* Keep media; the next owned-call poll retries. */ }
+            }
+        }
+    }
+
+    private fun apply(value: JSONObject) {
+        if (value.text("status") !in listOf("ringing", "active")) {
+            endNow(value.text("id"), notifyServer = false); return
+        }
+        call = value
+        if (value.text("status") == "active") {
+            if (media == null) {
+                try { media = makeMedia(value).also { it.start(value.text("transport")) } }
+                catch (error: Exception) { fail(error.message ?: "Could not open call media", value.text("id")); return }
+            }
+            media?.update(value)
+        }
+    }
+
+    fun update(value: JSONObject) = enqueue {
+        if (!closed && session.isCurrent() && call?.text("id") == value.text("id")) apply(value)
+    }
+
+    fun end(id: String = ownedId) = enqueue { endNow(id) }
+
+    private fun fail(message: String, id: String) {
+        if (closed) return
+        reportError(message)
+        CallAlerts.actionFailed(id)
+        endNow(id)
+    }
+
+    private fun endNow(id: String, notifyServer: Boolean = true) {
+        if (closed) return
+        closed = true
+        generation++
+        poll?.cancel()
+        // Keep a pending Start response alive long enough to clean its returned ID.
+        media?.stop()
+        media = null
+        call = null
+        CallRuntime.dismissed += id
+        CallAlerts.actionSucceeded(id)
+        if (notifyServer && id.isNotEmpty()) cleanup(id) else if (!notifyServer) saveMarker(null)
+        finished()
+    }
+
+    private fun cleanup(id: String) {
+        if (id.isEmpty()) return
+        CallRuntime.dismissed += id
+        CallRuntime.cleanup(scope, session, id, request) { saveMarker(null) }
+    }
+
+    /** Service destruction closes capture even when Android removes the task. */
+    fun destroy() { end(); commands.close() }
+}
+
+/** UI bridge contains references only; capture and polling live in CallService. */
+internal object CallRuntime {
+    var coordinator by mutableStateOf<CallCoordinator?>(null)
+    var error by mutableStateOf("")
+    val dismissed = androidx.compose.runtime.mutableStateListOf<String>()
+    internal var mediaFactory: ((Context, JSONObject, CallSession) -> OwnedCallMedia)? = null
+    internal var foregroundObserver: (() -> Unit)? = null
+    private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    fun request(context: Context, session: CallSession, action: String, body: JSONObject) {
+        if (!session.isCurrent()) return
+        error = ""
+        if (action == "call_start" && body.text("id").isEmpty()) body.put("id", UUID.randomUUID().toString())
+        ContextCompat.startForegroundService(context, Intent(context, CallService::class.java)
+            .setAction(action).putExtra("actor", session.actor).putExtra("revision", session.revision)
+            .putExtra("operation", UUID.randomUUID().toString()).putExtra("body", body.toString()))
+    }
+
+    fun end(context: Context, id: String, session: CallSession = CallSession.capture()) {
+        if (!session.isCurrent()) return
+        dismissed += id
+        val owned = coordinator
+        if (owned != null && owned.call?.text("id") == id) owned.end(id)
+        else {
+            CallAlerts.actionSucceeded(id)
+            cleanup(cleanupScope, session, id, { action, body -> Api.callAt(session.revision, action, body) }) {}
+        }
+    }
+
+    fun sessionEnded() { coordinator?.end(); dismissed.clear() }
+    fun sessionChanged() { cleanupScope.launch { coordinator?.takeUnless { it.session.isCurrent() }?.end() } }
+
+    fun marker(context: Context, session: CallSession, id: String?) {
+        val preferences = context.getSharedPreferences("owned_call", Context.MODE_PRIVATE)
+        if (id == null) {
+            if (preferences.getString("actor", null) == session.actor) preferences.edit().clear().commit()
+        } else preferences.edit().putString("actor", session.actor).putString("id", id).commit()
+    }
+
+    fun reconcileInterrupted(context: Context) {
+        val saved = context.getSharedPreferences("owned_call", Context.MODE_PRIVATE)
+        val actor = saved.getString("actor", null) ?: return
+        val id = saved.getString("id", null) ?: return
+        val session = CallSession.capture()
+        if (!session.isCurrent() || actor != session.actor || coordinator != null) return
+        dismissed += id
+        cleanup(cleanupScope, session, id, { action, body -> Api.callAt(session.revision, action, body) }) {
+            if (saved.getString("id", null) == id) marker(context, session, null)
+        }
+    }
+
+    fun cleanup(scope: CoroutineScope, session: CallSession, id: String,
+                request: suspend (String, JSONObject) -> Any, complete: () -> Unit) = scope.launch {
+        withTimeoutOrNull(10_000) {
+            repeat(3) { attempt ->
+                if (!session.isCurrent()) return@withTimeoutOrNull
+                try {
+                    withTimeout(2_500) { request("call_end", obj("id" to id)) }
+                    complete(); return@withTimeoutOrNull
+                } catch (cancelled: CancellationException) {
+                    if (cancelled !is TimeoutCancellationException) throw cancelled
+                } catch (_: Exception) { }
+                if (attempt < 2) delay(if (attempt == 0) 1_000 else 3_000)
+            }
+        }
+    }
+}

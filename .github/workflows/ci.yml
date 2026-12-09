@@ -86,7 +86,12 @@ jobs:
       - name: Verify database permissions and transactions
         run: |
           psql -h localhost -U postgres -v ON_ERROR_STOP=1 -f tests/database-setup.sql
-          psql -h localhost -U postgres -v ON_ERROR_STOP=1 -f supabase/migrations/202612080001_initial.sql
+          for migration in supabase/migrations/*.sql; do
+            psql -h localhost -U postgres -v ON_ERROR_STOP=1 -f "$migration"
+            if [[ "$migration" == *202612080001_initial.sql ]]; then
+              psql -h localhost -U postgres -v ON_ERROR_STOP=1 -f tests/database-upgrade.sql
+            fi
+          done
           psql -h localhost -U postgres -v ON_ERROR_STOP=1 -f tests/database.sql
       - uses: denoland/setup-deno@v2
         with:
@@ -169,4 +174,50 @@ jobs:
         with:
           name: brotalk-android
           path: apps/android/app/build/outputs/apk/release/*.apk
+          retention-days: 3
+  android-instrumentation:
+    needs: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        api-level: [34, 35]
+    env:
+      SUPABASE_URL: https://fixture.invalid
+      SUPABASE_PUBLISHABLE_KEY: fixture-only
+      GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.13"
+      - name: Configure Firebase and emulator acceleration
+        run: |
+          printf '%s' "$GOOGLE_SERVICES_JSON" > apps/android/app/google-services.json
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Verify native recreation, foreground service, permissions, and forms
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api-level }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: gradle -p apps/android connectedDebugAndroidTest --no-daemon
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-instrumentation-api-${{ matrix.api-level }}
+          path: |
+            apps/android/app/build/reports/androidTests/
+            apps/android/app/build/outputs/androidTest-results/
           retention-days: 3

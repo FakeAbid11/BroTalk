@@ -12,15 +12,32 @@ do $$ declare a uuid='00000000-0000-0000-0000-000000000001'; b uuid='00000000-00
  perform public.command(a,'send',jsonb_build_object('peer',b,'id','10000000-0000-0000-0000-000000000001','body','Hello বাংলা'));
  perform public.command(a,'send',jsonb_build_object('peer',b,'id','10000000-0000-0000-0000-000000000001','body','Hello বাংলা'));
  if (select count(*) from public.messages)<>1 then raise exception 'Message retry duplicated'; end if;
- c=public.command(a,'call_start',jsonb_build_object('peer',b,'kind','voice'));
+ c=public.command(a,'call_start',jsonb_build_object('peer',b,'kind','voice','id','50000000-0000-0000-0000-000000000001'));
+ if c->>'id' is distinct from '50000000-0000-0000-0000-000000000001' then raise exception 'Owned call UUID was not retained'; end if;
+ if public.command(a,'call_start',jsonb_build_object('peer',b,'kind','voice','id',c->>'id')) is distinct from c then raise exception 'Call start retry created or changed a call'; end if;
+ begin perform public.command(b,'call_start',jsonb_build_object('peer',a,'kind','voice','id',c->>'id')); raise exception 'Another caller reused owned call UUID'; exception when others then if SQLERRM='Another caller reused owned call UUID' then raise; end if; end;
+ begin perform public.command(a,'call_start',jsonb_build_object('peer',b,'kind','video','id',c->>'id')); raise exception 'Call retry changed media kind'; exception when others then if SQLERRM='Call retry changed media kind' then raise; end if; end;
+ begin perform public.command(a,'call_start',jsonb_build_object('peer','00000000-0000-0000-0000-000000000003','kind','voice','id',c->>'id')); raise exception 'Call retry changed recipient'; exception when others then if SQLERRM='Call retry changed recipient' then raise; end if; end;
  perform public.command(b,'call_accept',jsonb_build_object('id',c->>'id'));
  if not (public.command(a,'snapshot')->'calls' @> jsonb_build_array(jsonb_build_object('id',c->>'id','status','active')))
  or not (public.command(b,'snapshot')->'calls' @> jsonb_build_array(jsonb_build_object('id',c->>'id','status','active'))) then raise exception 'Accepted call missing from participant snapshot'; end if;
- perform public.command(a,'call_end',jsonb_build_object('id',c->>'id'));
+ c=public.command(a,'call_end',jsonb_build_object('id',c->>'id'));
+ if c->>'status' is distinct from 'ended' then raise exception 'End response returned the old active call'; end if;
+ if public.command(a,'call_end',jsonb_build_object('id',c->>'id'))->>'status' is distinct from 'ended' then raise exception 'Repeated end resurrected call'; end if;
+ if public.command(b,'call_heartbeat',jsonb_build_object('id',c->>'id'))->>'status' is distinct from 'ended' then raise exception 'Late heartbeat resurrected call'; end if;
+ if public.command(a,'call_start',jsonb_build_object('peer',b,'kind','voice','id',c->>'id'))->>'status' is distinct from 'ended' then raise exception 'Call start retry resurrected terminal call'; end if;
  if not (public.command(a,'snapshot')->'calls' @> jsonb_build_array(jsonb_build_object('id',c->>'id','status','ended')))
  or not (public.command(b,'snapshot')->'calls' @> jsonb_build_array(jsonb_build_object('id',c->>'id','status','ended'))) then raise exception 'Ended call missing from participant snapshot'; end if;
+ c=public.command(a,'call_start',jsonb_build_object('peer',b,'kind','voice','id','50000000-0000-0000-0000-000000000002'));
+ update public.calls set created_at=now()-interval '1 minute' where id=(c->>'id')::uuid;
+ c=public.command(a,'call_start',jsonb_build_object('peer',b,'kind','voice','id',c->>'id'));
+ if c->>'status' is distinct from 'missed' then raise exception 'Expired start retry returned live ringing call'; end if;
+ if public.command(a,'call_end',jsonb_build_object('id',c->>'id'))->>'status' is distinct from 'missed' then raise exception 'Ending missed call replaced terminal status'; end if;
  c=public.command(a,'call_start',jsonb_build_object('peer',b,'kind','voice'));
- perform public.command(b,'call_decline',jsonb_build_object('id',c->>'id'));
+ c=public.command(b,'call_decline',jsonb_build_object('id',c->>'id'));
+ if c->>'status' is distinct from 'declined' then raise exception 'Decline response did not return terminal call'; end if;
+ if public.command(b,'call_decline',jsonb_build_object('id',c->>'id'))->>'status' is distinct from 'declined' then raise exception 'Repeated decline resurrected call'; end if;
+ if public.command(a,'call_end',jsonb_build_object('id',c->>'id'))->>'status' is distinct from 'declined' then raise exception 'End replaced an existing terminal status'; end if;
  if not (public.command(a,'snapshot')->'calls' @> jsonb_build_array(jsonb_build_object('id',c->>'id','status','declined')))
  or not (public.command(b,'snapshot')->'calls' @> jsonb_build_array(jsonb_build_object('id',c->>'id','status','declined'))) then raise exception 'Declined call missing from participant snapshot'; end if;
  c=public.command(a,'call_start',jsonb_build_object('peer',b,'kind','voice'));
@@ -43,6 +60,137 @@ do $$ declare a uuid='00000000-0000-0000-0000-000000000001'; b uuid='00000000-00
  perform public.invalidate_sessions(a);
  if public.validate_session(a,floor(extract(epoch from now()))::bigint) then raise exception 'Session issued in the same second survived revocation'; end if;
 end $$;
+
+-- Isolated accounts keep the permission checks below independent of these fixtures.
+insert into auth.users values('00000000-0000-0000-0000-000000000004'),('00000000-0000-0000-0000-000000000005'),('00000000-0000-0000-0000-000000000006');
+insert into public.profiles(id,username) values('00000000-0000-0000-0000-000000000004','Writer'),('00000000-0000-0000-0000-000000000005','Reader'),('00000000-0000-0000-0000-000000000006','Unrelated');
+
+do $$
+declare
+ writer uuid='00000000-0000-0000-0000-000000000004'; reader uuid='00000000-0000-0000-0000-000000000005'; outsider uuid='00000000-0000-0000-0000-000000000006';
+ page jsonb; entry jsonb; cursor_time text='2026-01-01T00:00:00Z'; cursor_id text='00000000-0000-0000-0000-000000000000';
+ expected_id uuid; count_seen int=0; pages int=0; invalid_body jsonb;
+begin
+ -- Every group of 20 has the same timestamp; page boundaries bisect ties.
+ insert into public.messages(id,sender,recipient,body,created_at)
+ select ('20000000-0000-0000-0000-'||lpad(i::text,12,'0'))::uuid,
+  case when i%2=0 then reader else writer end,case when i%2=0 then writer else reader end,
+  'Catch-up '||i,timestamptz '2026-01-01T00:00:00Z'+((i-1)/20)*interval '1 second'
+ from generate_series(1,125) i;
+ insert into public.messages(id,sender,recipient,body,created_at) values('2fffffff-0000-0000-0000-000000000001',outsider,reader,'Other conversation','2026-01-01T00:00:00Z');
+ loop
+  page=public.command(reader,'messages',jsonb_build_object('peer',writer,'after',cursor_time,'after_id',cursor_id));
+  exit when jsonb_array_length(page)=0;
+  pages=pages+1;
+  if pages>3 then raise exception 'Catch-up did not terminate'; end if;
+  if jsonb_array_length(page) is distinct from (case when pages<3 then 50 else 25 end) then raise exception 'Incorrect catch-up page length'; end if;
+  for entry in select value from jsonb_array_elements(page) loop
+   count_seen=count_seen+1;
+   expected_id=('20000000-0000-0000-0000-'||lpad(count_seen::text,12,'0'))::uuid;
+   if (entry->>'id')::uuid is distinct from expected_id then raise exception 'Catch-up skipped, repeated, reordered or leaked a message'; end if;
+  end loop;
+  cursor_time=page->-1->>'created_at'; cursor_id=page->-1->>'id';
+ end loop;
+ if count_seen<>125 then raise exception 'Catch-up missed messages beyond first page'; end if;
+ page=public.command(reader,'messages',jsonb_build_object('peer',writer));
+ if jsonb_array_length(page)<>50 or page->0->>'id'<>'20000000-0000-0000-0000-000000000076' or page->-1->>'id'<>'20000000-0000-0000-0000-000000000125' then raise exception 'Legacy latest page changed'; end if;
+ page=public.command(reader,'messages',jsonb_build_object('peer',writer,'before',page->0->>'created_at','before_id',page->0->>'id'));
+ if jsonb_array_length(page)<>50 or page->0->>'id'<>'20000000-0000-0000-0000-000000000026' or page->-1->>'id'<>'20000000-0000-0000-0000-000000000075' then raise exception 'Legacy before page skipped tied timestamps'; end if;
+ page=public.command(reader,'messages',jsonb_build_object('peer',writer,'before',page->0->>'created_at','before_id',page->0->>'id'));
+ if jsonb_array_length(page)<>25 or page->0->>'id'<>'20000000-0000-0000-0000-000000000001' then raise exception 'Legacy oldest page changed'; end if;
+ for invalid_body in select value from jsonb_array_elements(jsonb_build_array(
+  jsonb_build_object('after','2026-01-01T00:00:00Z'),jsonb_build_object('after_id',cursor_id),
+  jsonb_build_object('after',null,'after_id',cursor_id),jsonb_build_object('after',cursor_time,'after_id',null),
+  jsonb_build_object('after',cursor_time,'after_id','bad-id'),jsonb_build_object('after','bad-time','after_id',cursor_id),
+  jsonb_build_object('after',cursor_time,'after_id',cursor_id,'before',cursor_time,'before_id',cursor_id)
+ )) loop
+  begin
+   perform public.command(reader,'messages',jsonb_build_object('peer',writer)||invalid_body);
+   raise exception 'Invalid cursor accepted';
+  exception when others then if SQLERRM='Invalid cursor accepted' then raise; end if; end;
+ end loop;
+ delete from public.messages where sender in(writer,reader,outsider);
+end $$;
+
+do $$
+declare
+ writer uuid='00000000-0000-0000-0000-000000000004'; reader uuid='00000000-0000-0000-0000-000000000005'; outsider uuid='00000000-0000-0000-0000-000000000006';
+ saved_read jsonb; invalid_body jsonb; unseen jsonb; base_time timestamptz='2026-01-02T00:00:00Z';
+begin
+ insert into public.messages(id,sender,recipient,body,created_at) values
+  ('30000000-0000-0000-0000-000000000001',writer,reader,'First',base_time),
+  ('30000000-0000-0000-0000-000000000002',writer,reader,'Second',base_time),
+  ('30000000-0000-0000-0000-000000000003',reader,writer,'Outgoing',base_time),
+  ('30000000-0000-0000-0000-000000000004',writer,reader,'Fourth',base_time),
+  ('30000000-0000-0000-0000-000000000005',writer,reader,'Later',base_time+interval '1 second'),
+  ('30000000-0000-0000-0000-000000000008',outsider,reader,'Another peer',base_time),
+  ('30000000-0000-0000-0000-000000000009',writer,outsider,'Another recipient',base_time);
+ if (public.command(reader,'snapshot')->'unread'->>writer::text)::int is distinct from 4 then raise exception 'Initial unread count incorrect'; end if;
+ perform public.command(reader,'read',jsonb_build_object('peer',writer,'message_id','30000000-0000-0000-0000-000000000001'));
+ if (public.command(reader,'snapshot')->'unread'->>writer::text)::int is distinct from 3 then raise exception 'Timestamp-only receipt consumed tied messages'; end if;
+ perform public.command(reader,'read',jsonb_build_object('peer',writer,'message_id','30000000-0000-0000-0000-000000000004'));
+ perform public.command(reader,'read',jsonb_build_object('peer',writer,'message_id','30000000-0000-0000-0000-000000000002'));
+ if (public.command(reader,'snapshot')->'unread'->>writer::text)::int is distinct from 1 then raise exception 'Delayed receipt moved watermark backwards'; end if;
+ -- Simulate the fetch/ack race: a message arrives after fetch, before read.
+ unseen=public.command(reader,'messages',jsonb_build_object('peer',writer));
+ insert into public.messages(id,sender,recipient,body,created_at) values('30000000-0000-0000-0000-000000000006',writer,reader,'Arrived after fetch',base_time+interval '2 seconds');
+ perform public.command(reader,'read',jsonb_build_object('peer',writer,'message_id',unseen->-1->>'id'));
+ if (public.command(reader,'snapshot')->'unread'->>writer::text)::int is distinct from 1 then raise exception 'Receipt marked unseen arrival as read'; end if;
+ insert into public.messages(id,sender,recipient,body,created_at) values('30000000-0000-0000-0000-000000000007',writer,reader,'Arrived at same timestamp',base_time+interval '2 seconds');
+ perform public.command(reader,'read',jsonb_build_object('peer',writer,'message_id','30000000-0000-0000-0000-000000000006'));
+ if (public.command(reader,'snapshot')->'unread'->>writer::text)::int is distinct from 1 then raise exception 'Receipt consumed unseen tied arrival'; end if;
+ select to_jsonb(r) into saved_read from public.reads r where user_id=reader and peer_id=writer;
+ for invalid_body in select value from jsonb_array_elements(jsonb_build_array(
+  jsonb_build_object('peer',writer,'message_id','30000000-0000-0000-0000-000000000003'),
+  jsonb_build_object('peer',writer,'message_id','30000000-0000-0000-0000-000000000008'),
+  jsonb_build_object('peer',writer,'message_id','30000000-0000-0000-0000-000000000009'),
+  jsonb_build_object('peer',outsider,'message_id','30000000-0000-0000-0000-000000000001'),
+  jsonb_build_object('peer',writer,'message_id','30000000-0000-0000-0000-000000000099'),
+  jsonb_build_object('peer',writer,'message_id',null),jsonb_build_object('peer',writer,'message_id','bad-id')
+ )) loop
+  begin
+   perform public.command(reader,'read',invalid_body);
+   raise exception 'Invalid read target accepted';
+  exception when others then if SQLERRM='Invalid read target accepted' then raise; end if; end;
+ end loop;
+ if (select to_jsonb(r) from public.reads r where user_id=reader and peer_id=writer) is distinct from saved_read then raise exception 'Invalid read changed existing receipt'; end if;
+ if exists(select 1 from public.reads where user_id=reader and peer_id=outsider) then raise exception 'Invalid read created another peer receipt'; end if;
+ perform public.command(reader,'read',jsonb_build_object('peer',writer));
+ if public.command(reader,'snapshot')->'unread' ? writer::text then raise exception 'Legacy read did not consume existing messages'; end if;
+ if not exists(select 1 from public.reads where user_id=reader and peer_id=writer and read_at=now() and read_id='ffffffff-ffff-ffff-ffff-ffffffffffff') then raise exception 'Legacy read lost timestamp sentinel'; end if;
+ -- Even a legacy receipt arriving later cannot regress a newer exact watermark.
+ insert into public.messages(id,sender,recipient,body,created_at) values('30000000-0000-0000-0000-000000000010',writer,reader,'Future timestamp',now()+interval '1 day');
+ perform public.command(reader,'read',jsonb_build_object('peer',writer,'message_id','30000000-0000-0000-0000-000000000010'));
+ perform public.command(reader,'read',jsonb_build_object('peer',writer));
+ if public.command(reader,'snapshot')->'unread' ? writer::text then raise exception 'Legacy receipt regressed newer watermark'; end if;
+end $$;
+
+do $$
+declare
+ writer uuid='00000000-0000-0000-0000-000000000004'; reader uuid='00000000-0000-0000-0000-000000000005'; outsider uuid='00000000-0000-0000-0000-000000000006'; s jsonb;
+begin
+ insert into public.friendships(requester,recipient,status) values(reader,writer,'accepted');
+ update public.profiles set last_seen=now(),typing_peer=reader,typing_at=now() where id=writer;
+ perform public.command(reader,'block',jsonb_build_object('peer',writer));
+ perform public.command(outsider,'block',jsonb_build_object('peer',reader));
+ s=public.command(reader,'snapshot');
+ if s->'blocks' is distinct from jsonb_build_array(writer) then raise exception 'Legacy block IDs changed'; end if;
+ if s->'blocked_profiles' is distinct from jsonb_build_array(jsonb_build_object('id',writer,'username','Writer')) then raise exception 'Blocked identity missing or private profile fields leaked'; end if;
+ if s->'people' is distinct from '[]'::jsonb then raise exception 'Blocking widened friendship profile visibility'; end if;
+ if public.command(writer,'snapshot')->'blocked_profiles' is distinct from '[]'::jsonb then raise exception 'Incoming block revealed blocker identity'; end if;
+ perform public.command(reader,'unblock',jsonb_build_object('peer',writer));
+ s=public.command(reader,'snapshot');
+ if s->'blocks' is distinct from '[]'::jsonb or s->'blocked_profiles' is distinct from '[]'::jsonb or s->'people' is distinct from '[]'::jsonb then raise exception 'Unblock retained identity or restored friendship'; end if;
+ perform public.command(reader,'block',jsonb_build_object('peer',writer));
+end $$;
+set local role authenticated;
+select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000005',true);
+do $$ begin
+ if not exists(select 1 from public.profiles where id=auth.uid()) then raise exception 'Profile privacy fixture is not an active account'; end if;
+ if exists(select 1 from public.profiles where id<>auth.uid()) then raise exception 'Blocked identities became visible through profile RLS'; end if;
+end $$;
+reset role;
+
 set local role authenticated;
 select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000003',true);
 do $$ begin if exists(select 1 from public.messages) then raise exception 'Stranger can read messages'; end if; end $$;

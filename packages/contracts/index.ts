@@ -40,6 +40,7 @@ export interface Snapshot {
   people: Profile[];
   friends: Friendship[];
   blocks: string[];
+  blocked_profiles?: Pick<Profile, "id" | "username">[];
   unread: Record<string, number>;
   calls: Call[];
 }

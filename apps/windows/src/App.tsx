@@ -31,7 +31,6 @@ import {
 import { isTauri } from "@tauri-apps/api/core";
 import {
   activeCall,
-  mergeMessages,
   otherParty,
   type Call,
   type Message,
@@ -40,14 +39,19 @@ import {
 } from "../../../packages/contracts";
 import {
   api,
+  bindSessionApi,
   authenticate,
   currentSession,
   logout,
   restoreSession,
   serviceUrl,
   supabase,
+  sessionRevision,
+  isSessionCurrent,
 } from "./api";
 import { CallMedia, type MediaState } from "./media";
+import { Conversations } from "./conversations";
+import { endCallRemotely, newerCall } from "./call-lifecycle";
 
 function BrandMark({ size = 40 }: { size?: number }) {
   return (
@@ -108,14 +112,27 @@ function Modal({
   children: ReactNode;
   onClose: () => void;
 }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const previous = document.activeElement;
+    const element = dialog.current;
+    element?.showModal();
+    return () => {
+      element?.close();
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
+    };
+  }, []);
   return (
-    <div className="overlay" onClick={onClose}>
-      <section
+      <dialog
+        ref={dialog}
         className="modal"
-        role="dialog"
-        aria-modal="true"
         aria-label={title}
-        onClick={(e) => e.stopPropagation()}
+        onCancel={(event) => { event.preventDefault(); onClose(); }}
+        onClick={(event) => {
+          if (event.target !== event.currentTarget) return;
+          const rect = event.currentTarget.getBoundingClientRect();
+          if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) onClose();
+        }}
       >
         <header>
           <h2>{title}</h2>
@@ -124,8 +141,7 @@ function Modal({
           </IconButton>
         </header>
         {children}
-      </section>
-    </div>
+      </dialog>
   );
 }
 function Auth({ onLogin }: { onLogin: () => void }) {
@@ -314,42 +330,66 @@ function CallView({
   name,
   onChange,
   onError,
+  onEnd,
 }: {
   call: Call;
   me: string;
   name: string;
   onChange: () => void;
   onError: (s: string) => void;
+  onEnd: (id: string, reason?: string) => void;
 }) {
   const controller = useRef<CallMedia | null>(null);
+  const ended = useRef(false), heartbeat = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const request = useRef(bindSessionApi()).current;
+  function end(action = "call_end", reason = "Call ended") {
+    if (ended.current) return;
+    ended.current = true;
+    clearTimeout(heartbeat.current);
+    controller.current?.stop();
+    onEnd(call.id, reason);
+    void endCallRemotely(call.id, action, request);
+  }
   const [media, setMedia] = useState<MediaState | null>(null),
     [quality, setQuality] = useState("Auto"),
     [fps, setFps] = useState(30),
     [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
   useEffect(() => {
+    const expire = () => {
+      ended.current = true;
+      clearTimeout(heartbeat.current);
+      controller.current?.stop();
+    };
+    window.addEventListener("brotalk-session-expired", expire);
+    return () => window.removeEventListener("brotalk-session-expired", expire);
+  }, []);
+  useEffect(() => {
     if (call.status !== "active") return;
-    const c = new CallMedia(call, me, setMedia);
+    const c = new CallMedia(call, me, setMedia, undefined, (reason) => end("call_end", reason));
     controller.current = c;
     void c.start();
-    const h = setInterval(
-      () =>
-        void api<Call>("call_heartbeat", { id: call.id })
-          .then((updated) => {
-            void c.update(updated);
-            if (updated.status !== "active") onChange();
-          })
-          .catch(() => {}),
-      20000,
-    );
-    void navigator.mediaDevices.enumerateDevices().then(setDevices);
+    let disposed = false;
+    const beat = async () => {
+      if (disposed || ended.current) return;
+      try {
+        const updated = await request<Call>("call_heartbeat", { id: call.id });
+        if (disposed || ended.current) return;
+        await c.update(updated);
+        if (updated.status !== "active") { end(); return; }
+      } catch {}
+      if (!disposed && !ended.current) heartbeat.current = setTimeout(() => void beat(), 20000);
+    };
+    heartbeat.current = setTimeout(() => void beat(), 20000);
+    void navigator.mediaDevices.enumerateDevices().then((items) => { if (!disposed) setDevices(items); }).catch(() => {});
     return () => {
-      clearInterval(h);
+      disposed = true;
+      clearTimeout(heartbeat.current);
       c.stop();
       controller.current = null;
     };
   }, [call.id, call.status, me]);
   useEffect(() => {
-    void controller.current?.update(call);
+    if (!ended.current) void controller.current?.update(call);
   }, [call]);
   useEffect(() => {
     if (call.status !== "ringing") return;
@@ -358,7 +398,7 @@ function CallView({
     return () => clearTimeout(timeout);
   }, [call.id, call.status]);
   const execute = (fn: () => Promise<unknown>) =>
-    void fn().catch((e) => onError(e.message));
+    void fn().catch((e) => { if (!ended.current) onError(e.message); });
   if (call.status === "ringing")
     return (
       <div className="call-panel ringing">
@@ -375,8 +415,8 @@ function CallView({
               className="primary"
               onClick={() =>
                 execute(async () => {
-                  await api("call_accept", { id: call.id });
-                  onChange();
+                  await request("call_accept", { id: call.id });
+                  if (!ended.current) onChange();
                 })
               }
             >
@@ -385,14 +425,7 @@ function CallView({
           )}
           <button
             className="destructive"
-            onClick={() =>
-              execute(async () => {
-                await api(call.callee === me ? "call_decline" : "call_end", {
-                  id: call.id,
-                });
-                onChange();
-              })
-            }
+            onClick={() => end(call.callee === me ? "call_decline" : "call_end")}
           >
             <PhoneOff size={20} />
             {call.callee === me ? "Decline" : "Cancel"}
@@ -495,13 +528,7 @@ function CallView({
         <IconButton
           title="End call"
           danger
-          onClick={() =>
-            execute(async () => {
-              controller.current?.stop();
-              await api("call_end", { id: call.id });
-              onChange();
-            })
-          }
+          onClick={() => end()}
         >
           <PhoneOff />
         </IconButton>
@@ -522,195 +549,365 @@ export default function App() {
   const [ready, setReady] = useState(false),
     [signedIn, setSignedIn] = useState(false),
     [snapshot, setSnapshot] = useState<Snapshot | null>(null),
-    [selected, setSelected] = useState<string | null>(null),
+    [selected, updateSelected] = useState<string | null>(null),
     [messages, setMessages] = useState<Message[]>([]),
     [text, setText] = useState(""),
     [error, setError] = useState(""),
-    [modal, setModal] = useState(""),
+    [modal, updateModal] = useState(""),
+    [dialogError, setDialogError] = useState(""),
+    [friendQuery, setFriendQuery] = useState(""),
     [tab, setTab] = useState("all"),
     [search, setSearch] = useState(""),
     [lookup, setLookup] = useState<Profile | null>(null),
     [ownerUsers, setOwnerUsers] = useState<Profile[]>([]),
-    [invites, setInvites] = useState<
-      { id: string; used: boolean; revoked: boolean; expires_at: string }[]
-    >([]),
+    [invites, setInvites] = useState<{ id: string; used: boolean; revoked: boolean; expires_at: string }[]>([]),
     [generated, setGenerated] = useState(""),
+    [pendingCall, setPendingCall] = useState<Call | null>(null),
+    [callEnded, setCallEnded] = useState(""),
     [more, setMore] = useState(true),
     [connection, setConnection] = useState("Connecting");
-  const bottom = useRef<HTMLDivElement>(null),
-    selectedRef = useRef(selected),
-    snapshotRef = useRef(snapshot),
-    lastTyping = useRef(0),
-    fetching = useRef(false),
-    lastCalls = useRef(new Set<string>()),
-    lastMessage = useRef("");
+  const bottom = useRef<HTMLDivElement>(null), list = useRef<HTMLDivElement>(null),
+    selectedRef = useRef(selected), snapshotRef = useRef(snapshot), modalRef = useRef(modal),
+    lastTyping = useRef(0), fetching = useRef<number | null>(null),
+    lastCalls = useRef(new Set<string>()), endedCalls = useRef(new Set<string>()),
+    pendingCallRef = useRef<Call | null>(null),
+    conversations = useRef(new Conversations()), selectionRevision = useRef(0), dialogRevision = useRef(0),
+    lookupRevision = useRef(0), followBottom = useRef(true), loadingHistory = useRef(false),
+    catchUp = useRef<() => void>(() => {}), readVisible = useRef<() => void>(() => {}),
+    readThrough = useRef(new Map<string, string>());
   selectedRef.current = selected;
   snapshotRef.current = snapshot;
+  modalRef.current = modal;
+  function setModal(value: string) {
+    dialogRevision.current++;
+    lookupRevision.current++;
+    modalRef.current = value;
+    updateModal(value);
+    setDialogError("");
+    setFriendQuery("");
+    setLookup(null);
+    setGenerated("");
+    if (value !== "owner") { setOwnerUsers([]); setInvites([]); }
+  }
+  function display(account: string, peer: string) {
+    if (currentSession()?.user.id !== account || selectedRef.current !== peer) return;
+    const conversation = conversations.current.get(account, peer);
+    setMessages([...conversation.messages]);
+    setText(conversation.draft);
+    setMore(conversation.more);
+  }
+  function setSelected(value: string | null) {
+    selectionRevision.current++;
+    selectedRef.current = value;
+    updateSelected(value);
+    followBottom.current = true;
+    const account = currentSession()?.user.id;
+    if (value && account) display(account, value);
+    else { setMessages([]); setText(""); setMore(true); }
+  }
+  function resetAccount() {
+    selectionRevision.current++;
+    fetching.current = null;
+    conversations.current.clear();
+    endedCalls.current.clear();
+    lastCalls.current.clear();
+    readThrough.current.clear();
+    setSignedIn(false);
+    setSnapshot(null);
+    snapshotRef.current = null;
+    setSelected(null);
+    setModal("");
+    setSearch("");
+    setError("");
+    setTab("all");
+    setConnection("Connecting");
+    setCallEnded("");
+    pendingCallRef.current = null;
+    setPendingCall(null);
+    lastTyping.current = 0;
+  }
   async function refresh() {
-    if (fetching.current || !currentSession()) return;
-    fetching.current = true;
+    const owner = sessionRevision();
+    if (fetching.current === owner || !currentSession()) return;
+    fetching.current = owner;
     try {
-      const data = await api<Snapshot>("snapshot");
-      setSnapshot(data);
-      setConnection("Connected");
-      const peer = selectedRef.current;
-      if (peer) {
-        const incoming = await api<Message[]>("messages", { peer });
-        if (selectedRef.current === peer && currentSession()) {
-          setMessages((existing) => mergeMessages(existing, incoming));
-          if (incoming.at(-1)?.id !== lastMessage.current) {
-            lastMessage.current = incoming.at(-1)?.id || "";
-            await api("read", { peer });
-          }
+      const data = await api<Snapshot>("snapshot", {}, { timeoutMs: 5000 });
+      if (!isSessionCurrent(owner)) return;
+      const previousCalls = snapshotRef.current?.calls || [];
+      const previouslyLive = activeCall(previousCalls) || pendingCallRef.current;
+      data.calls = data.calls.map((item) => newerCall(previousCalls.find((previous) => previous.id === item.id), item));
+      for (const item of data.calls) {
+        if (item.status !== "ringing" && item.status !== "active") {
+          endedCalls.current.add(item.id);
+          if (previouslyLive?.id === item.id) setCallEnded("Call ended");
         }
       }
+      if (pendingCallRef.current && data.calls.some((item) => item.id === pendingCallRef.current?.id)) {
+        pendingCallRef.current = null;
+        setPendingCall(null);
+      }
+      data.calls = data.calls.filter((item) => !endedCalls.current.has(item.id));
+      snapshotRef.current = data;
+      setSnapshot(data);
+      setConnection("Connected");
       const c = activeCall(data.calls);
-      if (
-        c?.callee === data.me.id &&
-        c.status === "ringing" &&
-        !lastCalls.current.has(c.id)
-      ) {
+      if (c) setCallEnded("");
+      if (c?.callee === data.me.id && c.status === "ringing" && !lastCalls.current.has(c.id)) {
         lastCalls.current.add(c.id);
-        void notify(
-          "Incoming call",
-          `${data.people.find((p) => p.id === c.caller)?.username || "A friend"} is calling.`,
-        );
+        void notify("Incoming call", `${data.people.find((p) => p.id === c.caller)?.username || "A friend"} is calling.`, owner);
       }
     } catch (e) {
-      setConnection("Reconnecting");
-      setError((e as Error).message);
-    } finally {
-      fetching.current = false;
-    }
+      if (isSessionCurrent(owner)) { setConnection("Reconnecting"); setError((e as Error).message); }
+    } finally { if (fetching.current === owner) fetching.current = null; }
   }
-  async function notify(title: string, body: string) {
-    if (!isTauri() || document.hasFocus()) return;
-    const n = await import("@tauri-apps/plugin-notification");
-    if (await n.isPermissionGranted()) n.sendNotification({ title, body });
+  async function notify(title: string, body: string, owner = sessionRevision()) {
+    if (!isTauri() || (document.hasFocus() && document.visibilityState === "visible")) return;
+    try {
+      const n = await import("@tauri-apps/plugin-notification");
+      if (await n.isPermissionGranted() && isSessionCurrent(owner) &&
+        (!document.hasFocus() || document.visibilityState !== "visible")) n.sendNotification({ title, body });
+    } catch {}
   }
   useEffect(() => {
-    void restoreSession().then((s) => {
-      setSignedIn(!!s);
-      setReady(true);
-    });
+    let active = true;
+    void restoreSession().then((session) => { if (active) { setSignedIn(!!session); setReady(true); } });
+    return () => { active = false; };
   }, []);
   useEffect(() => {
-    const expired = () => {
-      setSignedIn(false);
-      setSnapshot(null);
-      setSelected(null);
-      setMessages([]);
-      setText("");
-      setModal("");
-      setGenerated("");
-      setOwnerUsers([]);
-      setInvites([]);
-      lastCalls.current.clear();
-    };
-    window.addEventListener("brotalk-session-expired", expired);
-    return () => window.removeEventListener("brotalk-session-expired", expired);
+    window.addEventListener("brotalk-session-expired", resetAccount);
+    return () => window.removeEventListener("brotalk-session-expired", resetAccount);
   }, []);
+  useEffect(() => {
+    if (dialogError) document.querySelector<HTMLElement>("dialog .form-error")?.scrollIntoView({ block: "nearest" });
+  }, [dialogError]);
   useEffect(() => {
     if (!signedIn) return;
-    void refresh();
-    void api("presence").catch(() => {});
-    const timer = setInterval(() => void refresh(), 60000),
-      presence = setInterval(() => void api("presence").catch(() => {}), 60000);
-    let scheduled: ReturnType<typeof setTimeout> | undefined;
-    const channel = supabase
-      ?.channel(`updates-${currentSession()?.user.id}`)
+    const owner = sessionRevision(), request = bindSessionApi();
+    let stopped = false, timer: ReturnType<typeof setTimeout> | undefined, scheduled: ReturnType<typeof setTimeout> | undefined;
+    const poll = async () => {
+      await refresh();
+      if (!stopped && isSessionCurrent(owner)) timer = setTimeout(() => void poll(),
+        snapshotRef.current?.calls.some((item) => item.status === "ringing") ? 2000 : 5000);
+    };
+    void poll();
+    void request("presence").catch(() => {});
+    const presence = setInterval(() => void request("presence").catch(() => {}), 60000);
+    const channel = supabase?.channel(`updates-${currentSession()?.user.id}`)
       .on("postgres_changes", { event: "*", schema: "public" }, (payload) => {
+        if (!isSessionCurrent(owner)) return;
         if (payload.table === "messages") {
           const message = payload.new as Message;
-          if (
-            message.recipient === currentSession()?.user.id &&
-            message.sender !== selectedRef.current
-          )
-            void notify("New message", "A friend sent you a message.");
+          if (message.recipient === currentSession()?.user.id &&
+            (message.sender !== selectedRef.current || !document.hasFocus() || document.visibilityState !== "visible"))
+            void notify("New message", "A friend sent you a message.", owner);
+          catchUp.current();
         }
         clearTimeout(scheduled);
         scheduled = setTimeout(() => void refresh(), 200);
-      })
-      .subscribe();
-    const focus = () => void refresh();
+      }).subscribe();
+    const focus = () => { void refresh(); catchUp.current(); readVisible.current(); };
     window.addEventListener("focus", focus);
     window.addEventListener("online", focus);
+    document.addEventListener("visibilitychange", focus);
     return () => {
-      clearTimeout(scheduled);
-      clearInterval(timer);
-      clearInterval(presence);
+      stopped = true;
+      clearTimeout(timer); clearTimeout(scheduled); clearInterval(presence);
       if (channel) void supabase?.removeChannel(channel);
-      window.removeEventListener("focus", focus);
-      window.removeEventListener("online", focus);
+      window.removeEventListener("focus", focus); window.removeEventListener("online", focus);
+      document.removeEventListener("visibilitychange", focus);
     };
   }, [signedIn]);
   useEffect(() => {
-    setMessages([]);
-    setMore(true);
-    lastMessage.current = "";
-    if (!selected) return;
-    let cancelled = false;
-    void api<Message[]>("messages", { peer: selected })
-      .then((data) => {
-        if (!cancelled) {
-          setMessages(data);
-          setMore(data.length === 50);
-          void api("read", { peer: selected });
+    const account = currentSession()?.user.id, owner = sessionRevision(), peer = selected;
+    if (!signedIn || !account || !peer) return;
+    const request = bindSessionApi(), abort = new AbortController();
+    let stopped = false, running = false, rerun = false, failures = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const pump = async () => {
+      if (stopped) return;
+      if (running) { rerun = true; return; }
+      running = true;
+      clearTimeout(timer);
+      let delay = 2000;
+      try {
+        const conversation = conversations.current.get(account, peer);
+        const initial = !conversation.initialized;
+        const cursor = conversation.cursor;
+        const data = await request<Message[]>("messages", { peer,
+          ...(cursor ? { after: cursor.created_at, after_id: cursor.id } : {}),
+        }, { timeoutMs: 5000, signal: abort.signal });
+        if (stopped || !isSessionCurrent(owner)) return;
+        conversations.current.confirmed(account, peer, data, initial);
+        display(account, peer);
+        failures = 0;
+        if (!initial && data.length === 50) delay = 250;
+      } catch (e) {
+        if (!stopped && isSessionCurrent(owner)) {
+          delay = Math.min(10000, 1000 * 2 ** Math.min(failures++, 4));
+          setError((e as Error).message);
         }
-      })
-      .catch((e) => setError(e.message));
-    return () => {
-      cancelled = true;
+      } finally {
+        running = false;
+        if (!stopped && isSessionCurrent(owner)) {
+          if (rerun) { delay = 250; rerun = false; }
+          timer = setTimeout(() => void pump(), delay);
+        }
+      }
     };
-  }, [selected]);
+    catchUp.current = () => void pump();
+    display(account, peer);
+    void pump();
+    return () => { stopped = true; abort.abort(); clearTimeout(timer); catchUp.current = () => {}; };
+  }, [selected, signedIn]);
   useEffect(() => {
-    bottom.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages.at(-1)?.id]);
-  const me = snapshot?.me,
-    peer = snapshot?.people.find((p) => p.id === selected),
-    call = snapshot ? activeCall(snapshot.calls) : undefined;
-  const execute = (fn: () => Promise<unknown>) =>
-    void fn()
-      .then(() => refresh())
-      .catch((e) => setError(e.message));
+    if (followBottom.current) bottom.current?.scrollIntoView({ behavior: "instant" });
+  }, [selected, messages.at(-1)?.id]);
+  useEffect(() => {
+    const owner = sessionRevision(), account = currentSession()?.user.id, peer = selected;
+    if (!account || !peer) return;
+    let stopped = false, running = false;
+    const mark = async () => {
+      const container = list.current;
+      if (stopped || running || !container || modalRef.current || !document.hasFocus() || document.visibilityState !== "visible") return;
+      const viewport = container.getBoundingClientRect();
+      const incoming = messages.filter((message) => message.sender === peer && !message.pending && !message.failed);
+      const last = incoming.filter((message) => {
+        const element = container.querySelector<HTMLElement>(`[data-message-id="${message.id}"]`);
+        if (!element) return false;
+        const rect = element.getBoundingClientRect();
+        return rect.bottom > Math.max(viewport.top, 0) && rect.top < Math.min(viewport.bottom, window.innerHeight) && rect.width > 0;
+      }).at(-1);
+      const key = `${account}:${peer}`;
+      if (!last || readThrough.current.get(key) === last.id) return;
+      running = true;
+      try {
+        await api("read", { peer, message_id: last.id }, { timeoutMs: 5000 });
+        if (!stopped && isSessionCurrent(owner)) { readThrough.current.set(key, last.id); void refresh(); }
+      } catch {} finally { running = false; }
+    };
+    readVisible.current = () => void mark();
+    const frame = requestAnimationFrame(() => void mark());
+    return () => { stopped = true; cancelAnimationFrame(frame); readVisible.current = () => {}; };
+  }, [messages, selected, modal, signedIn]);
+  const me = snapshot?.me, peer = snapshot?.people.find((person) => person.id === selected),
+    call = (snapshot ? activeCall(snapshot.calls.filter((item) => !endedCalls.current.has(item.id))) : undefined) ||
+      (pendingCall && !endedCalls.current.has(pendingCall.id) ? pendingCall : undefined);
+  const execute = (fn: () => Promise<unknown>) => {
+    const owner = sessionRevision(), dialog = modalRef.current, generation = dialogRevision.current;
+    if (dialog) setDialogError("");
+    void fn().then(() => { if (isSessionCurrent(owner)) void refresh(); }).catch((e) => {
+      if (!isSessionCurrent(owner)) return;
+      if (dialog) { if (dialogRevision.current === generation) setDialogError(e.message); }
+      else setError(e.message);
+    });
+  };
+  function endCall(id: string, reason = "Call ended") {
+    endedCalls.current.add(id);
+    if (pendingCallRef.current?.id === id) { pendingCallRef.current = null; setPendingCall(null); }
+    setCallEnded(reason);
+    setSnapshot((value) => value && ({ ...value, calls: value.calls.filter((item) => item.id !== id) }));
+    if (snapshotRef.current) snapshotRef.current = { ...snapshotRef.current, calls: snapshotRef.current.calls.filter((item) => item.id !== id) };
+  }
+  async function startCall(peer: string, kind: "voice" | "video") {
+    const account = currentSession()?.user.id, owner = sessionRevision(), request = bindSessionApi();
+    if (!account || pendingCallRef.current || activeCall(snapshotRef.current?.calls || [])) return;
+    const id = crypto.randomUUID(), now = new Date().toISOString();
+    const pending: Call = { id, caller: account, callee: peer, kind, status: "ringing", transport: "direct", created_at: now, updated_at: now };
+    pendingCallRef.current = pending;
+    setPendingCall(pending);
+    setCallEnded("");
+    try {
+      const saved = await request<Call>("call_start", { id, peer, kind }, { timeoutMs: 10000 });
+      if (!isSessionCurrent(owner)) return;
+      if (endedCalls.current.has(id)) { void endCallRemotely(saved.id, "call_end", request); return; }
+      pendingCallRef.current = null;
+      setPendingCall(null);
+      setSnapshot((value) => value && ({ ...value, calls: [...value.calls.filter((item) => item.id !== saved.id), newerCall(value.calls.find((item) => item.id === saved.id), saved)] }));
+      void refresh();
+    } catch (e) {
+      if (!isSessionCurrent(owner)) return;
+      if (!endedCalls.current.has(id)) { endCall(id); setError((e as Error).message); }
+      void endCallRemotely(id, "call_end", request);
+    }
+  }
   async function send(e: FormEvent) {
     e.preventDefault();
     if (!selected || !text.trim() || !me) return;
-    const value = text;
-    setText("");
-    const optimistic: Message = {
-      id: crypto.randomUUID(),
-      sender: me.id,
-      recipient: selected,
-      body: value,
-      created_at: new Date().toISOString(),
-      pending: true,
-    };
-    setMessages((m) => mergeMessages(m, [optimistic]));
-    await deliver(optimistic);
+    const optimistic: Message = { id: crypto.randomUUID(), sender: me.id, recipient: selected,
+      body: text, created_at: new Date().toISOString(), pending: true };
+    conversations.current.draft(me.id, selected, "");
+    const draftRevision = conversations.current.get(me.id, selected).draftRevision;
+    conversations.current.merge(me.id, selected, [optimistic]);
+    followBottom.current = true;
+    display(me.id, selected);
+    await deliver(optimistic, draftRevision);
   }
-  async function deliver(m: Message) {
+  async function deliver(message: Message, draftRevision?: number) {
+    const owner = sessionRevision(), account = currentSession()?.user.id;
+    if (!account || account !== message.sender) return;
+    conversations.current.merge(account, message.recipient, [{ ...message, pending: true, failed: false }]);
+    display(account, message.recipient);
     try {
-      const saved = await api<Message>("send", {
-        id: m.id,
-        peer: m.recipient,
-        body: m.body,
-      });
-      setMessages((all) => mergeMessages(all, [saved]));
+      const saved = await api<Message>("send", { id: message.id, peer: message.recipient, body: message.body });
+      if (!isSessionCurrent(owner)) return;
+      conversations.current.merge(account, message.recipient, [saved]);
     } catch (e) {
-      setMessages((all) =>
-        all.map((item) =>
-          item.id === m.id ? { ...item, pending: false, failed: true } : item,
-        ),
-      );
-      setError((e as Error).message);
+      if (!isSessionCurrent(owner)) return;
+      conversations.current.failed(account, message.recipient, message, draftRevision);
+      if (selectedRef.current === message.recipient) setError((e as Error).message);
     }
+    display(account, message.recipient);
+  }
+  async function loadEarlier() {
+    const account = currentSession()?.user.id, peer = selectedRef.current, owner = sessionRevision(), generation = selectionRevision.current;
+    if (!account || !peer || loadingHistory.current) return;
+    const first = conversations.current.get(account, peer).messages.find((message) => !message.pending && !message.failed);
+    if (!first) return;
+    loadingHistory.current = true;
+    const beforeHeight = list.current?.scrollHeight || 0, beforeTop = list.current?.scrollTop || 0;
+    try {
+      const older = await api<Message[]>("messages", { peer, before: first.created_at, before_id: first.id });
+      if (!isSessionCurrent(owner) || selectionRevision.current !== generation) return;
+      conversations.current.merge(account, peer, older);
+      conversations.current.get(account, peer).more = older.length === 50;
+      followBottom.current = false;
+      display(account, peer);
+      requestAnimationFrame(() => { if (selectionRevision.current === generation && list.current) list.current.scrollTop = beforeTop + list.current.scrollHeight - beforeHeight; });
+    } finally { loadingHistory.current = false; }
   }
   async function owner() {
     setModal("owner");
-    setGenerated("");
-    setOwnerUsers(await api("owner_users"));
-    setInvites(await api("owner_invites"));
+    const generation = dialogRevision.current, account = sessionRevision();
+    try {
+      const [users, codes] = await Promise.all([api<Profile[]>("owner_users"), api<typeof invites>("owner_invites")]);
+      if (isSessionCurrent(account) && dialogRevision.current === generation) { setOwnerUsers(users); setInvites(codes); }
+    } catch (e) { if (isSessionCurrent(account) && dialogRevision.current === generation) setDialogError((e as Error).message); }
+  }
+  async function findFriend() {
+    const generation = ++lookupRevision.current, dialog = dialogRevision.current, account = sessionRevision();
+    setDialogError(""); setLookup(null);
+    try {
+      const person = await api<Profile | null>("lookup", { username: friendQuery });
+      if (!isSessionCurrent(account) || generation !== lookupRevision.current || dialog !== dialogRevision.current) return;
+      setLookup(person);
+      if (!person) setDialogError("No user found with that username.");
+    } catch (e) {
+      if (isSessionCurrent(account) && generation === lookupRevision.current && dialog === dialogRevision.current) setDialogError((e as Error).message);
+    }
+  }
+  async function ownerAction(action: string, body: Record<string, unknown> = {}) {
+    const generation = dialogRevision.current, account = sessionRevision(), request = bindSessionApi();
+    const result = await request<{ code?: string }>(action, body);
+    if (!isSessionCurrent(account) || generation !== dialogRevision.current) return;
+    if (result?.code) setGenerated(result.code);
+    if (action === "owner_invite" || action === "owner_revoke") {
+      const codes = await request<typeof invites>("owner_invites");
+      if (isSessionCurrent(account) && generation === dialogRevision.current) setInvites(codes);
+    }
+    if (action === "owner_disable") {
+      const users = await request<Profile[]>("owner_users");
+      if (isSessionCurrent(account) && generation === dialogRevision.current) setOwnerUsers(users);
+    }
   }
   if (!ready)
     return (
@@ -744,7 +941,7 @@ export default function App() {
         </button>
         <div className="rail-spacer" />
         {me?.owner && (
-          <button title="Owner controls" onClick={() => execute(owner)}>
+          <button title="Owner controls" onClick={() => void owner()}>
             <Shield />
           </button>
         )}
@@ -821,14 +1018,7 @@ export default function App() {
           </div>
           <IconButton
             title="Log out"
-            onClick={() =>
-              execute(async () => {
-                await logout();
-                setSignedIn(false);
-                setSnapshot(null);
-                setSelected(null);
-              })
-            }
+            onClick={() => { void logout().catch(() => {}); }}
           >
             <LogOut size={17} />
           </IconButton>
@@ -846,7 +1036,7 @@ export default function App() {
                 title="Voice call"
                 onClick={() =>
                   execute(async () => {
-                    await api("call_start", { peer: peer.id, kind: "voice" });
+                    await startCall(peer.id, "voice");
                   })
                 }
               >
@@ -856,7 +1046,7 @@ export default function App() {
                 title="Video call"
                 onClick={() =>
                   execute(async () => {
-                    await api("call_start", { peer: peer.id, kind: "video" });
+                    await startCall(peer.id, "video");
                   })
                 }
               >
@@ -907,6 +1097,7 @@ export default function App() {
             </button>
           </div>
         )}
+        {callEnded && !call && <p className="call-ended" role="status">{callEnded}</p>}
         {call && me && (
           <CallView
             key={call.id}
@@ -918,26 +1109,19 @@ export default function App() {
             }
             onChange={() => void refresh()}
             onError={setError}
+            onEnd={endCall}
           />
         )}
         {peer ? (
           <>
-            <div className="message-list">
+            <div className="message-list" ref={list} onScroll={() => {
+              if (list.current) followBottom.current = list.current.scrollHeight - list.current.scrollTop - list.current.clientHeight < 80;
+              readVisible.current();
+            }}>
               {more && messages.length > 0 && (
                 <button
                   className="load-more"
-                  onClick={() =>
-                    execute(async () => {
-                      const first = messages[0];
-                      const older = await api<Message[]>("messages", {
-                        peer: selected,
-                        before: first.created_at,
-                        before_id: first.id,
-                      });
-                      setMessages((m) => mergeMessages(older, m));
-                      setMore(older.length === 50);
-                    })
-                  }
+                  onClick={() => execute(loadEarlier)}
                 >
                   Load earlier messages
                 </button>
@@ -961,6 +1145,7 @@ export default function App() {
                 return (
                   <article
                     key={m.id}
+                    data-message-id={m.id}
                     className={`message ${grouped ? "grouped" : ""} ${m.pending ? "pending" : ""}`}
                   >
                     {!grouped && <Avatar name={name} small />}
@@ -1000,6 +1185,7 @@ export default function App() {
                 value={text}
                 maxLength={4000}
                 onChange={(e) => {
+                  if (me) conversations.current.draft(me.id, peer.id, e.target.value);
                   setText(e.target.value);
                   if (Date.now() - lastTyping.current > 3000) {
                     lastTyping.current = Date.now();
@@ -1137,25 +1323,25 @@ export default function App() {
       </main>
       {modal === "add" && (
         <Modal title="Add a friend" onClose={() => setModal("")}>
+          {dialogError && <p role="alert" className="form-error">{dialogError}</p>}
           <p>Enter your friend’s exact username</p>
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              execute(async () => {
-                const person = await api<Profile | null>("lookup", {
-                  username: search,
-                });
-                setLookup(person);
-                if (!person) setError("No user found with that username.");
-              });
+              void findFriend();
             }}
           >
             <label>
               Username
               <input
-                value={search}
+                value={friendQuery}
                 maxLength={24}
-                onChange={(e) => setSearch(e.target.value)}
+                onChange={(e) => {
+                  lookupRevision.current++;
+                  setFriendQuery(e.target.value);
+                  setLookup(null);
+                  setDialogError("");
+                }}
                 autoFocus
                 required
               />
@@ -1170,7 +1356,9 @@ export default function App() {
                 className="primary"
                 onClick={() =>
                   execute(async () => {
+                    const generation = dialogRevision.current;
                     await api("request", { peer: lookup.id });
+                    if (generation !== dialogRevision.current) return;
                     setModal("");
                     setTab("pending");
                     setSelected(null);
@@ -1186,6 +1374,7 @@ export default function App() {
       )}
       {modal === "settings" && (
         <Modal title="Settings" onClose={() => setModal("")}>
+          {dialogError && <p role="alert" className="form-error">{dialogError}</p>}
           <h3>Notifications</h3>
           <p>
             BroTalk can notify you about messages and calls while it’s running.
@@ -1243,8 +1432,8 @@ export default function App() {
           {snapshot?.blocks.map((id) => (
             <div className="friend-row" key={id}>
               <span>
-                {snapshot.people.find((p) => p.id === id)?.username ||
-                  id.slice(0, 8)}
+                {snapshot.blocked_profiles?.find((p) => p.id === id)?.username ||
+                  snapshot.people.find((p) => p.id === id)?.username || "Blocked user"}
               </span>
               <button
                 className="secondary"
@@ -1255,7 +1444,7 @@ export default function App() {
             </div>
           ))}
           <p className="muted">
-            BroTalk 0.1.5 · Windows
+            BroTalk 0.1.6 · Windows
             <br />
             Calls adapt to your connection. Higher sharing quality uses more
             data and processing power.
@@ -1264,16 +1453,12 @@ export default function App() {
       )}
       {modal === "owner" && (
         <Modal title="Owner controls" onClose={() => setModal("")}>
+          {dialogError && <p role="alert" className="form-error">{dialogError}</p>}
           <p>Invite people you trust. Each code creates one account.</p>
           <button
             className="primary"
             onClick={() =>
-              execute(async () => {
-                setGenerated(
-                  (await api<{ code: string }>("owner_invite")).code,
-                );
-                setInvites(await api("owner_invites"));
-              })
+              execute(() => ownerAction("owner_invite"))
             }
           >
             Create invitation · 7 days
@@ -1303,10 +1488,7 @@ export default function App() {
                 <button
                   className="secondary"
                   onClick={() =>
-                    execute(async () => {
-                      await api("owner_revoke", { hash: i.id });
-                      setInvites(await api("owner_invites"));
-                    })
+                    execute(() => ownerAction("owner_revoke", { hash: i.id }))
                   }
                 >
                   Revoke
@@ -1324,15 +1506,7 @@ export default function App() {
                   <button
                     className="secondary"
                     onClick={() =>
-                      execute(async () => {
-                        setGenerated(
-                          (
-                            await api<{ code: string }>("owner_reset", {
-                              peer: p.id,
-                            })
-                          ).code,
-                        );
-                      })
+                      execute(() => ownerAction("owner_reset", { peer: p.id }))
                     }
                   >
                     Reset code
@@ -1345,13 +1519,10 @@ export default function App() {
                           `${p.disabled ? "Enable" : "Disable"} ${p.username}?`,
                         )
                       )
-                        execute(async () => {
-                          await api("owner_disable", {
+                        execute(() => ownerAction("owner_disable", {
                             peer: p.id,
                             disabled: !p.disabled,
-                          });
-                          setOwnerUsers(await api("owner_users"));
-                        });
+                          }));
                     }}
                   >
                     {p.disabled ? "Enable" : "Disable"}

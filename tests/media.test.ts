@@ -82,11 +82,18 @@ function fakeLiveKit(connectWait: Promise<void> = Promise.resolve()) {
   class Room extends EventEmitter {
     connected = false;
     failNextPublish = false;
+    failNextCameraPublish = false;
+    cameras: MediaStreamTrack[] = [];
     published: Audio[] = [];
     attempts: Array<{ enabled: boolean; sdkMuted: boolean; prepared: boolean }> = [];
     localParticipant = {
       publishTrack: async (value: Audio | MediaStreamTrack, options: { source: string }) => {
         assert.equal(this.connected, true, "must not publish into a connecting room");
+        if (options.source === "camera") {
+          if (this.failNextCameraPublish) { this.failNextCameraPublish = false; throw new Error("Publishing camera failed"); }
+          this.cameras.push(value as MediaStreamTrack);
+          return {};
+        }
         if (options.source !== "microphone") return {};
         if (this.failNextPublish) { this.failNextPublish = false; throw new Error("Publishing microphone failed"); }
         const audio = value instanceof Audio ? value : new Audio(value);
@@ -98,6 +105,7 @@ function fakeLiveKit(connectWait: Promise<void> = Promise.resolve()) {
       },
       unpublishTrack: async (value: Audio | MediaStreamTrack) => {
         this.published = this.published.filter((audio) => audio !== value && audio.mediaStreamTrack !== value);
+        this.cameras = this.cameras.filter((camera) => camera !== value);
       },
     };
     constructor(_options?: unknown) { super(); rooms.push(this); resolveCreated(this); }
@@ -252,9 +260,12 @@ test("hanging up while microphone permission is pending releases the eventual ca
 
 test("a camera granted after hang-up is immediately released", async (t) => {
   const permission = pending(), camera = track("video");
-  t.mock.method(devices, "getUserMedia", () => permission.promise);
+  let requested!: () => void;
+  const captureRequested = new Promise<void>((resolve) => { requested = resolve; });
+  t.mock.method(devices, "getUserMedia", () => { requested(); return permission.promise; });
   const media = new CallMedia(call, "me", () => {});
   const enabled = media.enableCamera(true);
+  await captureRequested;
   media.stop();
   permission.resolve(stream(camera));
   await enabled;
@@ -269,6 +280,150 @@ test("turning video off releases the camera device", async (t) => {
   await media.enableCamera(false);
   assert.equal(camera.readyState, "ended");
   media.stop();
+});
+
+test("selecting a camera while off remembers the device without opening capture", async (t) => {
+  const camera = track("video");
+  const capture = t.mock.method(devices, "getUserMedia", async (constraints?: MediaStreamConstraints) => {
+    assert.deepEqual((constraints?.video as MediaTrackConstraints).deviceId, { exact: "preferred-camera" });
+    return stream(camera);
+  });
+  const media = new CallMedia(call, "me", () => {});
+  try {
+    await media.switchDevice("videoinput", "preferred-camera");
+    assert.equal(capture.mock.callCount(), 0);
+    await media.enableCamera(true);
+    assert.equal(capture.mock.callCount(), 1);
+    await media.enableCamera(false);
+    await media.switchDevice("videoinput", "another-camera");
+    assert.equal(capture.mock.callCount(), 1);
+    assert.equal(camera.readyState, "ended");
+  } finally { media.stop(); }
+});
+
+test("hangup releases a provisional camera while old camera unpublication is pending", async (t) => {
+  const microphone = track("audio"), first = track("video"), second = track("video"), fake = fakeLiveKit();
+  let selected = first;
+  t.mock.method(devices, "getUserMedia", async (constraints?: MediaStreamConstraints) => stream(constraints?.video ? selected : microphone));
+  t.mock.method(globalThis, "fetch", async () => Response.json({ url: "wss://example.invalid", token: "test" }));
+  const media = new CallMedia({ ...call, kind: "video", transport: "livekit" }, "me", () => {}, async () => fake.sdk);
+  let release!: () => void, entered!: () => void;
+  const waiting = new Promise<void>((resolve) => { release = resolve; });
+  const reached = new Promise<void>((resolve) => { entered = resolve; });
+  try {
+    await media.start();
+    const room = fake.rooms[0], original = room.localParticipant.unpublishTrack;
+    t.mock.method(room.localParticipant, "unpublishTrack", async (value) => {
+      if (value === first) { entered(); await waiting; }
+      await original(value);
+    });
+    selected = second;
+    const changing = media.switchDevice("videoinput", "second");
+    await reached;
+    assert.equal(second.readyState, "live");
+    media.stop();
+    assert.equal(second.readyState, "ended", "stop owns provisional capture before SDK completes");
+    release();
+    await changing;
+    assert.equal(room.cameras.includes(second), false, "late unpublish cannot publish another camera");
+  } finally { release(); media.stop(); }
+});
+
+test("failed camera publication releases replacement capture and keeps camera off", async (t) => {
+  const microphone = track("audio"), first = track("video"), second = track("video"), fake = fakeLiveKit();
+  let selected = first, state!: MediaState;
+  t.mock.method(devices, "getUserMedia", async (constraints?: MediaStreamConstraints) => stream(constraints?.video ? selected : microphone));
+  t.mock.method(globalThis, "fetch", async () => Response.json({ url: "wss://example.invalid", token: "test" }));
+  const media = new CallMedia({ ...call, kind: "video", transport: "livekit" }, "me", (next) => { state = next; }, async () => fake.sdk);
+  try {
+    await media.start();
+    selected = second;
+    fake.rooms[0].failNextCameraPublish = true;
+    await assert.rejects(media.switchDevice("videoinput", "second"), /Publishing camera failed/);
+    assert.equal(first.readyState, "ended");
+    assert.equal(second.readyState, "ended");
+    assert.equal(state.camera, false);
+    assert.deepEqual(state.local.getVideoTracks(), []);
+  } finally { media.stop(); }
+});
+
+test("camera off during publication releases capture immediately and rejects late success", async (t) => {
+  const microphone = track("audio"), camera = track("video"), fake = fakeLiveKit();
+  t.mock.method(devices, "getUserMedia", async (constraints?: MediaStreamConstraints) => stream(constraints?.video ? camera : microphone));
+  t.mock.method(globalThis, "fetch", async () => Response.json({ url: "wss://example.invalid", token: "test" }));
+  let state!: MediaState, release!: () => void, entered!: () => void;
+  const waiting = new Promise<void>((resolve) => { release = resolve; });
+  const reached = new Promise<void>((resolve) => { entered = resolve; });
+  const media = new CallMedia({ ...call, transport: "livekit" }, "me", (next) => { state = next; }, async () => fake.sdk);
+  try {
+    await media.start();
+    const room = fake.rooms[0], original = room.localParticipant.publishTrack;
+    t.mock.method(room.localParticipant, "publishTrack", async (value, options) => {
+      if (options.source === "camera") { entered(); await waiting; }
+      return original(value, options);
+    });
+    const enabling = media.enableCamera(true);
+    await reached;
+    const disabling = media.enableCamera(false);
+    assert.equal(camera.readyState, "ended");
+    release();
+    await Promise.all([enabling, disabling]);
+    assert.equal(state.camera, false);
+    assert.deepEqual(room.cameras, []);
+  } finally { release(); media.stop(); }
+});
+
+test("fallback retries temporary failures three times then ends locally", { timeout: 8000 }, async (t) => {
+  const microphone = track("audio"), fake = fakeLiveKit();
+  t.mock.method(devices, "getUserMedia", async () => stream(microphone));
+  let attempts = 0, ended = 0;
+  t.mock.method(globalThis, "fetch", async (_url: unknown, options?: RequestInit) => {
+    const { action } = JSON.parse(options!.body as string);
+    if (action === "call_token") { attempts++; throw new Error("Temporary network outage"); }
+    return Response.json({ ...call, transport: "livekit" });
+  });
+  const media = new CallMedia({ ...call, transport: "livekit" }, "me", () => {}, async () => fake.sdk, () => { ended++; });
+  await media.start();
+  assert.equal(attempts, 3);
+  assert.equal(ended, 1);
+  assert.equal(microphone.readyState, "ended");
+  await media.update({ ...call, transport: "livekit" });
+  assert.equal(attempts, 3, "a late snapshot cannot revive exhausted recovery");
+});
+
+test("temporary fallback failure preserves mute and camera-off intent", { timeout: 5000 }, async (t) => {
+  const microphone = track("audio"), fake = fakeLiveKit();
+  const capture = t.mock.method(devices, "getUserMedia", async (constraints?: MediaStreamConstraints) => {
+    assert.equal(constraints?.video, false);
+    return stream(microphone);
+  });
+  let attempts = 0, state!: MediaState;
+  t.mock.method(globalThis, "fetch", async (_url: unknown, options?: RequestInit) => {
+    const { action } = JSON.parse(options!.body as string);
+    if (action === "call_token" && ++attempts === 1) throw new Error("Temporary outage");
+    return Response.json(action === "call_token" ? { url: "wss://example.invalid", token: "test" } : { ...call, transport: "livekit" });
+  });
+  const media = new CallMedia({ ...call, transport: "livekit" }, "me", (next) => { state = next; }, async () => fake.sdk);
+  try {
+    await media.toggleMute();
+    await media.enableCamera(false);
+    await media.start();
+    assert.equal(attempts, 2);
+    assert.equal(capture.mock.callCount(), 1);
+    assert.equal(state.muted, true);
+    assert.equal(state.camera, false);
+    assert.equal(microphone.enabled, false);
+    assert.equal(state.status, "Connected through fallback");
+  } finally { media.stop(); }
+});
+
+test("permission denial ends immediately without recovery attempts", async (t) => {
+  const capture = t.mock.method(devices, "getUserMedia", async () => { throw new DOMException("Permission denied", "NotAllowedError"); });
+  let ended = 0;
+  const media = new CallMedia(call, "me", () => {}, undefined, () => { ended++; });
+  await media.start();
+  assert.equal(capture.mock.callCount(), 1);
+  assert.equal(ended, 1);
 });
 
 test("screen permission completing after hang-up cannot leave capture running", async (t) => {

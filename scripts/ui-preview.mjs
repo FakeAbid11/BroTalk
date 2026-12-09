@@ -37,6 +37,7 @@ const me = "f4bc53a4-2dc8-49a2-ae1d-c88a490a44e0";
 const friend = "599d8f58-2791-44a9-9965-15a8c64eab48";
 const otherFriend = "07e785a9-e965-4995-9f00-d99b2d118b90";
 const requester = "5ca4fa22-2896-4258-81fc-bcda86654f09";
+const blocked = "80000000-0000-0000-0000-000000000001";
 const now = new Date();
 const profile = (id, username, online = true) => ({ id, username, disabled: false, last_seen: online ? now.toISOString() : null, typing_peer: null, typing_at: null });
 const people = [profile(me, "Arif"), profile(friend, "Nadia"), profile(otherFriend, "Rafi", false), profile(requester, "Samira")];
@@ -49,29 +50,101 @@ const messages = [
   { sender: me, body: "Yes, I’ll be ready around eight." },
   { sender: friend, body: "Great. I can share the photos from our trip." },
   { sender: me, body: "Sounds good. See you then." },
-].map((message, i) => ({ ...message, id: `fixture-message-${i}`, recipient: message.sender === me ? friend : me, created_at: new Date(now.getTime() - (4 - i) * 90000).toISOString() }));
-const call = { id: "fixture-call", caller: me, callee: friend, kind: "video", status: "active", transport: "direct", created_at: now.toISOString(), updated_at: now.toISOString() };
+].map((message, i) => ({ ...message, id: `10000000-0000-0000-0000-${String(i + 1).padStart(12, "0")}`, recipient: message.sender === me ? friend : me, created_at: new Date(now.getTime() - (4 - i) * 90000).toISOString() }));
+const call = { id: "20000000-0000-0000-0000-000000000001", caller: me, callee: friend, kind: "video", status: "active", transport: "direct", created_at: now.toISOString(), updated_at: now.toISOString() };
+const order = (a, b) => Date.parse(a.created_at) - Date.parse(b.created_at) || a.id.localeCompare(b.id);
+const history = (peer, count, prefix = "History", start = 1) => Array.from({ length: count }, (_, index) => ({
+  id: `30000000-0000-0000-0000-${String(start + index).padStart(12, "0")}`,
+  sender: peer, recipient: me, body: `${prefix} ${start + index}`,
+  // Equal timestamps deliberately bisect the 50-message page boundary.
+  created_at: new Date(now.getTime() - 3600000 + Math.floor((start + index) / 20) * 1000).toISOString(),
+}));
 
 async function openFixture(viewport, mode = "friends") {
   const context = await browser.newContext({ viewport, deviceScaleFactor: 1, reducedMotion: "reduce", locale: "en-US", timezoneId: "Asia/Dhaka", serviceWorkers: "block" });
   const page = await context.newPage();
   page.on("pageerror", (error) => problems.push(`Browser error: ${error.name}`));
   const snapshot = {
-    me: people[0], people, blocks: [], unread: { [friend]: 2 }, calls: mode === "call" ? [call] : [],
+    me: { ...people[0], owner: true }, people, blocks: [blocked], blocked_profiles: [{ id: blocked, username: "Mira" }],
+    unread: { [friend]: 2 }, calls: mode.startsWith("call") ? [{ ...call }] : mode === "incoming" ? [{ ...call, caller: friend, callee: me, status: "ringing" }] : [],
     friends: mode === "empty" ? [] : [
       { id: "friendship-1", requester: me, recipient: friend, status: "accepted" },
       { id: "friendship-2", requester: otherFriend, recipient: me, status: "accepted" },
       { id: "friendship-3", requester, recipient: me, status: "pending" },
     ],
   };
+  const fixture = {
+    snapshot, requests: [], replies: [], held: [],
+    threads: new Map([[friend, mode === "history" ? history(friend, 75) : structuredClone(messages)], [otherFriend, [{
+      id: "40000000-0000-0000-0000-000000000001", sender: otherFriend, recipient: me,
+      body: "Rafi’s private conversation", created_at: now.toISOString(),
+    }]]]),
+    failures: new Map(),
+    defer(action, matches = () => true) {
+      let enter, release, finish;
+      const started = new Promise((resolve) => { enter = resolve; });
+      const response = new Promise((resolve) => { release = resolve; });
+      const completed = new Promise((resolve) => { finish = resolve; });
+      const gate = { action, matches, enter, response, finish, claimed: false };
+      this.held.push(gate);
+      return { started, completed, release: (data, status = 200) => release({ data, status }) };
+    },
+  };
+  if (mode === "call-failure" || mode === "incoming") {
+    fixture.failures.set("call_end", "Fixture call cleanup unavailable");
+    fixture.failures.set("call_decline", "Fixture call cleanup unavailable");
+  }
   await context.route("**/*", async (route) => {
     const request = route.request();
     const url = new URL(request.url());
     if (url.origin === origin) return route.continue();
     if (url.pathname === "/functions/v1/api" && request.method() === "POST") {
-      const { action } = request.postDataJSON();
-      const responses = { snapshot, messages, presence: {}, read: {}, signals: [], signal: {}, typing: {}, call_heartbeat: call };
-      if (Object.hasOwn(responses, action)) return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(responses[action]) });
+      const { action, body = {} } = request.postDataJSON();
+      fixture.requests.push({ action, body });
+      const fulfill = async (data, status = 200) => {
+        await route.fulfill({ status, contentType: "application/json", body: JSON.stringify(data) });
+        fixture.replies.push({ action, body, data, status });
+      };
+      const gate = fixture.held.find((item) => !item.claimed && item.action === action && item.matches(body));
+      if (gate) {
+        gate.claimed = true;
+        gate.enter(body);
+        const { data, status } = await gate.response;
+        try { await fulfill(data, status); } finally { gate.finish(); }
+        return;
+      }
+      if (fixture.failures.has(action)) return fulfill({ error: fixture.failures.get(action) }, 503);
+      if (action === "messages") {
+        let rows = [...(fixture.threads.get(body.peer) || [])].sort(order);
+        if (body.after) rows = rows.filter((item) => order(item, { created_at: body.after, id: body.after_id }) > 0).slice(0, 50);
+        else if (body.before) rows = rows.filter((item) => order(item, { created_at: body.before, id: body.before_id }) < 0).slice(-50);
+        else rows = rows.slice(-50);
+        return fulfill(rows);
+      }
+      if (action === "send") {
+        const rows = fixture.threads.get(body.peer) || [];
+        const message = rows.find((item) => item.id === body.id) || { id: body.id, sender: me, recipient: body.peer, body: body.body, created_at: new Date().toISOString() };
+        if (!rows.some((item) => item.id === message.id)) rows.push(message);
+        fixture.threads.set(body.peer, rows);
+        return fulfill(message);
+      }
+      if (action === "lookup") return fulfill(people.find((person) => person.username.toLowerCase() === body.username.toLowerCase()) || null);
+      if (action === "password") return fulfill({ error: "Current password incorrect" }, 400);
+      if (action === "owner_invite") return fulfill({ error: "Could not create invitation. Try again." }, 503);
+      if (action === "unblock") {
+        snapshot.blocks = snapshot.blocks.filter((id) => id !== body.peer);
+        snapshot.blocked_profiles = snapshot.blocked_profiles.filter((person) => person.id !== body.peer);
+        return fulfill({});
+      }
+      if (action === "call_end" || action === "call_decline") {
+        const ended = snapshot.calls.find((item) => item.id === body.id);
+        if (ended) ended.status = action === "call_decline" ? "declined" : "ended";
+        return fulfill(ended || { ...call, status: "ended" });
+      }
+      const responses = { snapshot, presence: {}, read: {}, signals: [], signal: {}, typing: {}, request: {},
+        call_heartbeat: snapshot.calls[0] || { ...call, status: "ended" }, owner_users: people, owner_invites: [],
+      };
+      if (Object.hasOwn(responses, action)) return fulfill(responses[action]);
       problems.push(`Unexpected fixture API action: ${action}`);
     } else problems.push(`Unexpected external ${request.resourceType()} request`);
     await route.abort("blockedbyclient");
@@ -87,6 +160,8 @@ async function openFixture(viewport, mode = "friends") {
   });
   await context.addInitScript(({ session, signedIn }) => {
     if (signedIn) sessionStorage.setItem("brotalk.session", JSON.stringify(session));
+    window.__fixtureTracks = [];
+    const tracked = (stream) => { window.__fixtureTracks.push(...stream.getTracks()); return stream; };
     // Synthetic tracks keep layout checks independent of real permissions/devices.
     const audioContext = new AudioContext();
     Object.defineProperty(navigator.mediaDevices, "enumerateDevices", { value: async () => [
@@ -94,7 +169,7 @@ async function openFixture(viewport, mode = "friends") {
       { deviceId: "fixture-camera", kind: "videoinput", label: "Built-in camera", groupId: "fixture" },
     ] });
     Object.defineProperty(navigator.mediaDevices, "getUserMedia", { value: async (constraints) => {
-      if (constraints.audio) return audioContext.createMediaStreamDestination().stream;
+      if (constraints.audio) return tracked(audioContext.createMediaStreamDestination().stream);
       const canvas = document.createElement("canvas");
       canvas.width = 640; canvas.height = 360;
       const paint = () => {
@@ -106,7 +181,7 @@ async function openFixture(viewport, mode = "friends") {
       paint();
       const stream = canvas.captureStream(1);
       setTimeout(paint, 50);
-      return stream;
+      return tracked(stream);
     } });
     Object.defineProperty(navigator.mediaDevices, "getDisplayMedia", { value: async () => { throw new Error("Screen capture is outside this fixture"); } });
     // Prevent STUN/ICE or media network traffic in addition to HTTP isolation.
@@ -135,7 +210,7 @@ async function openFixture(viewport, mode = "friends") {
   }, { session, signedIn: mode !== "auth" });
   await page.goto(origin, { waitUntil: "networkidle" });
   await page.locator(mode === "auth" ? ".auth-card" : ".app-shell").waitFor();
-  return { context, page };
+  return { context, page, fixture };
 }
 
 async function inViewport(locator, label) {
@@ -157,6 +232,39 @@ async function keyboardFocus(page, selector) {
   await page.keyboard.press("Tab");
   await page.keyboard.press("Shift+Tab");
   assert.equal(await locator.evaluate((element) => document.activeElement === element), true, `${selector} must be keyboard focusable`);
+}
+async function eventually(check, label, timeout = 10000) {
+  const deadline = Date.now() + timeout;
+  while (!check()) {
+    assert.ok(Date.now() < deadline, label);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+}
+async function rendered(page) {
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+}
+async function nativeDialogFocus(page, title) {
+  const dialog = page.getByRole("dialog", { name: title, exact: true });
+  await dialog.waitFor();
+  assert.equal(await dialog.evaluate((element) => element instanceof HTMLDialogElement && element.open && element.matches(":modal")), true, `${title} uses the native modal top layer`);
+  await dialog.getByRole("button", { name: "Close", exact: true }).focus();
+  const stops = await dialog.locator("button, input, select, textarea, a[href]").count();
+  for (let index = 0; index < stops + 2; index++) {
+    await page.keyboard.press("Tab");
+    assert.equal(await dialog.evaluate((element) => element.contains(document.activeElement)), true, `${title} contains keyboard focus`);
+  }
+  await page.keyboard.press("Shift+Tab");
+  assert.equal(await dialog.evaluate((element) => element.contains(document.activeElement)), true, `${title} contains reverse keyboard focus`);
+  return dialog;
+}
+async function escapeAndRestore(page, title, opener) {
+  await page.keyboard.press("Escape");
+  await page.getByRole("dialog", { name: title, exact: true }).waitFor({ state: "hidden" });
+  assert.equal(await opener.evaluate((element) => element === document.activeElement), true, `${title} restores focus to its opener`);
+}
+async function friendConversation(page, name) {
+  await page.locator(".conversation").filter({ hasText: name }).click();
+  await page.getByRole("textbox", { name: `Message ${name}`, exact: true }).waitFor();
 }
 
 try {
@@ -209,6 +317,160 @@ try {
       await inViewport(page.locator(".composer"), "In-call message composer");
       await inViewport(page.getByLabel("Screen quality", { exact: true }), "Call options");
       await capture(page, `call-muted-${suffix}`);
+      await context.close();
+    }
+    {
+      const { context, page, fixture } = await openFixture(viewport);
+      const settings = page.getByRole("button", { name: "Settings", exact: true });
+      await settings.click();
+      let dialog = await nativeDialogFocus(page, "Settings");
+      assert.equal(await dialog.getByText("Mira", { exact: true }).count(), 1, "Blocked username survives removal from people");
+      assert.equal(await dialog.getByText(blocked.slice(0, 8), { exact: true }).count(), 0, "Blocked list does not show UUID fragments");
+      await dialog.getByLabel("Current password", { exact: true }).fill("wrong password");
+      await dialog.getByLabel("New password", { exact: true }).fill("new fixture password");
+      await dialog.getByRole("button", { name: "Change password", exact: true }).click();
+      await dialog.getByRole("alert").filter({ hasText: "Current password incorrect" }).waitFor();
+      await inViewport(dialog.getByRole("alert"), "Password error inside dialog");
+      assert.equal(await page.locator(".error-banner").count(), 0, "Modal errors do not render behind the dialog");
+      await capture(page, `settings-error-blocked-${suffix}`);
+      await escapeAndRestore(page, "Settings", settings);
+
+      const add = page.locator("button.add-friend");
+      await add.click();
+      dialog = await nativeDialogFocus(page, "Add a friend");
+      const username = dialog.getByLabel("Username", { exact: true });
+      await username.fill("NobodyHere");
+      await dialog.getByRole("button", { name: "Find friend", exact: true }).click();
+      await dialog.getByRole("alert").filter({ hasText: "No user found" }).waitFor();
+      await inViewport(dialog.getByRole("alert"), "Lookup error inside dialog");
+      await capture(page, `friend-search-error-${suffix}`);
+      const delayed = fixture.defer("lookup", (body) => body.username === "Nadia");
+      await username.fill("Nadia");
+      await dialog.getByRole("button", { name: "Find friend", exact: true }).click();
+      await eventually(() => fixture.held.some((gate) => gate.claimed && gate.action === "lookup"), "Delayed lookup started");
+      await username.fill("Rafi");
+      delayed.release({ id: friend, username: "Nadia" });
+      await delayed.completed;
+      await rendered(page);
+      assert.equal(await dialog.getByRole("button", { name: "Send request", exact: true }).count(), 0, "Edited query ignores delayed lookup result");
+      await dialog.getByRole("button", { name: "Find friend", exact: true }).click();
+      await dialog.getByRole("button", { name: "Send request", exact: true }).waitFor();
+      assert.equal(await dialog.locator(".friend-row strong").textContent(), "Rafi");
+      const afterClose = fixture.defer("lookup", (body) => body.username === "Nadia");
+      await username.fill("Nadia");
+      await dialog.getByRole("button", { name: "Find friend", exact: true }).click();
+      await eventually(() => fixture.held.filter((gate) => gate.claimed && gate.action === "lookup").length === 2, "Closing lookup started");
+      await escapeAndRestore(page, "Add a friend", add);
+      afterClose.release({ id: friend, username: "Nadia" });
+      await afterClose.completed;
+      await add.click();
+      dialog = page.getByRole("dialog", { name: "Add a friend", exact: true });
+      await rendered(page);
+      assert.equal(await dialog.getByLabel("Username", { exact: true }).inputValue(), "", "New dialog starts with a fresh query");
+      assert.equal(await dialog.getByRole("button", { name: "Send request", exact: true }).count(), 0, "Closed dialog ignores delayed lookup result");
+      await capture(page, `friend-search-reset-${suffix}`);
+      await escapeAndRestore(page, "Add a friend", add);
+
+      const owner = page.getByRole("button", { name: "Owner controls", exact: true });
+      await owner.click();
+      dialog = await nativeDialogFocus(page, "Owner controls");
+      await dialog.getByRole("button", { name: "Create invitation · 7 days", exact: true }).click();
+      await dialog.getByRole("alert").filter({ hasText: "Could not create invitation" }).waitFor();
+      await inViewport(dialog.getByRole("alert"), "Owner error inside dialog");
+      await capture(page, `owner-error-${suffix}`);
+      await escapeAndRestore(page, "Owner controls", owner);
+      await context.close();
+    }
+    {
+      const { context, page, fixture } = await openFixture(viewport, "history");
+      await friendConversation(page, "Nadia");
+      await page.locator('.message[data-message-id="30000000-0000-0000-0000-000000000075"]').waitFor();
+      const composer = () => page.getByRole("textbox", { name: "Message Nadia", exact: true });
+      await composer().fill("Nadia’s original draft");
+      await friendConversation(page, "Rafi");
+      await page.getByText("Rafi’s private conversation", { exact: true }).waitFor();
+      assert.equal(await page.locator(".message-list").getByText("History 75", { exact: true }).count(), 0, "Switching peers clears previous rendered messages");
+      await page.getByRole("textbox", { name: "Message Rafi", exact: true }).fill("Rafi’s draft");
+      await friendConversation(page, "Nadia");
+      assert.equal(await composer().inputValue(), "Nadia’s original draft", "Draft returns with its conversation");
+      const failedSend = fixture.defer("send", (body) => body.peer === friend);
+      await page.getByRole("button", { name: "Send message", exact: true }).click();
+      await eventually(() => fixture.requests.some((item) => item.action === "send"), "Deferred send started");
+      const sentBody = await failedSend.started;
+      await composer().fill("Newer Nadia draft");
+      await friendConversation(page, "Rafi");
+      failedSend.release({ error: "Fixture send temporarily unavailable" }, 503);
+      await failedSend.completed;
+      await rendered(page);
+      assert.equal(await page.getByRole("textbox", { name: "Message Rafi", exact: true }).inputValue(), "Rafi’s draft", "Other peer draft survives delayed send failure");
+      assert.equal(await page.locator(".message-list").getByText(sentBody.body, { exact: true }).count(), 0, "Failed send stays in its original conversation");
+      await friendConversation(page, "Nadia");
+      await page.getByRole("button", { name: "Couldn’t send. Retry", exact: true }).waitFor();
+      assert.equal(await composer().inputValue(), "Newer Nadia draft", "Failure cannot replace typing after Send");
+      await page.getByRole("button", { name: "Couldn’t send. Retry", exact: true }).click();
+      await eventually(() => fixture.replies.some((item) => item.action === "send" && item.body.id === sentBody.id && item.status === 200), "Retried send acknowledged");
+      await page.getByRole("button", { name: "Couldn’t send. Retry", exact: true }).waitFor({ state: "hidden" });
+      assert.equal(fixture.requests.filter((item) => item.action === "send" && item.body.id === sentBody.id).length, 2, "Retry reuses original message ID");
+      assert.equal(await page.locator(`[data-message-id="${sentBody.id}"]`).count(), 1, "Retry replaces the failed message without duplicates");
+
+      const staleHistory = fixture.defer("messages", (body) => body.peer === friend && !!body.before);
+      await page.getByRole("button", { name: "Load earlier messages", exact: true }).click();
+      await eventually(() => fixture.requests.some((item) => item.action === "messages" && item.body.before), "Delayed older history started");
+      await friendConversation(page, "Rafi");
+      staleHistory.release(history(friend, 25));
+      await staleHistory.completed;
+      await rendered(page);
+      assert.equal(await page.locator(".message-list").getByText("History 1", { exact: true }).count(), 0, "Delayed history does not cross conversations");
+      assert.equal(await page.getByRole("textbox", { name: "Message Rafi", exact: true }).inputValue(), "Rafi’s draft");
+      await capture(page, `conversation-switch-${suffix}`);
+
+      await friendConversation(page, "Nadia");
+      await page.getByRole("button", { name: "Load earlier messages", exact: true }).click();
+      await page.locator('.message[data-message-id="30000000-0000-0000-0000-000000000001"]').waitFor({ state: "attached" });
+      const earlier = await page.locator(".message-list").evaluate((element) => element.scrollTop + element.clientHeight < element.scrollHeight - 20);
+      assert.equal(earlier, true, "Loading earlier messages preserves the reading position");
+      // Establish an empty catch-up response before injecting an offline burst.
+      const beforeCatchup = fixture.replies.filter((item) => item.action === "messages" && item.body.peer === friend && item.body.after).length;
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await eventually(() => fixture.replies.filter((item) => item.action === "messages" && item.body.peer === friend && item.body.after).length > beforeCatchup, "Catch-up cursor established before offline burst");
+      const burst = history(friend, 125, "Reconnected message", 76).map((message) => ({ ...message, created_at: new Date(now.getTime() + 60000 + Math.floor(Number(message.id.slice(-12)) / 20) * 1000).toISOString() }));
+      fixture.threads.get(friend).push(...burst);
+      const readCount = fixture.requests.filter((item) => item.action === "read").length;
+      const catchupStart = fixture.replies.length;
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await page.locator(`[data-message-id="${burst.at(-1).id}"]`).waitFor({ state: "attached", timeout: 10000 });
+      assert.equal(await page.locator('.message p').filter({ hasText: /^Reconnected message / }).count(), 125, "Reconnect fetches all messages across more than two pages");
+      const catchups = fixture.replies.slice(catchupStart).filter((item) => item.action === "messages" && item.body.peer === friend && item.body.after && item.data.length);
+      assert.deepEqual(catchups.map((item) => item.data.length), [50, 50, 25], "Catch-up drains ascending 50-message pages");
+      assert.equal(await composer().inputValue(), "Newer Nadia draft", "Catch-up preserves conversation draft");
+      const readsWhileAbove = fixture.requests.filter((item) => item.action === "read").slice(readCount);
+      assert.equal(readsWhileAbove.some((item) => burst.some((message) => message.id === item.body.message_id)), false, "Messages below the viewport remain unread");
+      await page.locator(".message-list").evaluate((element) => { element.scrollTop = element.scrollHeight; element.dispatchEvent(new Event("scroll")); });
+      await eventually(() => fixture.requests.some((item) => item.action === "read" && item.body.message_id === burst.at(-1).id), "Visible incoming message receives precise read acknowledgement");
+      assert.equal(fixture.requests.filter((item) => item.action === "read").every((item) => typeof item.body.message_id === "string"), true, "UI sends message-scoped read receipts");
+      await capture(page, `conversation-catchup-${suffix}`);
+      await context.close();
+    }
+    for (const mode of ["call-failure", "incoming"]) {
+      const { context, page, fixture } = await openFixture(viewport, mode);
+      if (mode === "call-failure") {
+        await page.getByText("Connected directly", { exact: true }).waitFor();
+        await page.getByRole("button", { name: "End call", exact: true }).click();
+      } else {
+        await page.getByText("Incoming video call", { exact: true }).waitFor();
+        await page.getByRole("button", { name: "Decline", exact: true }).click();
+      }
+      await page.locator(".call-panel").waitFor({ state: "hidden" });
+      await page.getByRole("status").filter({ hasText: "Call ended" }).waitFor();
+      if (mode === "call-failure") assert.equal(await page.evaluate(() => window.__fixtureTracks.length > 0 && window.__fixtureTracks.every((track) => track.readyState === "ended")), true, "Ending stops local tracks before cleanup completes");
+      const terminalAction = mode === "incoming" ? "call_decline" : "call_end";
+      await eventually(() => fixture.requests.filter((item) => item.action === terminalAction).length === 3, "Terminal cleanup retries stay bounded");
+      const snapshots = fixture.requests.filter((item) => item.action === "snapshot").length;
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await eventually(() => fixture.requests.filter((item) => item.action === "snapshot").length > snapshots, "Stale server snapshot delivered after local end");
+      await rendered(page);
+      assert.equal(await page.locator(".call-panel").count(), 0, "Stale active snapshot cannot revive locally ended call");
+      await capture(page, `${mode}-ended-${suffix}`);
       await context.close();
     }
   }

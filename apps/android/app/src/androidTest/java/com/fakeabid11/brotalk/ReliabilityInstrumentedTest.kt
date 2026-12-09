@@ -1,0 +1,216 @@
+package com.fakeabid11.brotalk
+
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.lifecycle.Lifecycle
+import androidx.test.core.app.ActivityScenario
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.rule.GrantPermissionRule
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.*
+import org.junit.Assert.*
+import org.junit.runner.RunWith
+import java.time.Instant
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
+
+/** Real Activity + foreground Service, deterministic network/media; no LiveKit or account needed. */
+@RunWith(AndroidJUnit4::class)
+class ReliabilityInstrumentedTest {
+    @get:Rule val compose = createEmptyComposeRule()
+    @get:Rule val permissions: GrantPermissionRule = GrantPermissionRule.grant(
+        Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA, Manifest.permission.POST_NOTIFICATIONS,
+    )
+    private val context get() = ApplicationProvider.getApplicationContext<Context>()
+    private var scenario: ActivityScenario<MainActivity>? = null
+    private val requests = CopyOnWriteArrayList<String>()
+    private val ended = CopyOnWriteArrayList<String>()
+    private val starts = AtomicInteger()
+    private val stops = AtomicInteger()
+    @Volatile private var promoted = false
+    @Volatile private var remote: JSONObject? = null
+    private var handler: (suspend (String, JSONObject) -> Any)? = null
+
+    private fun onMain(block: () -> Unit) = InstrumentationRegistry.getInstrumentation().runOnMainSync(block)
+    private fun call(id: String = "11111111-1111-4111-8111-111111111111", status: String = "ringing") = obj(
+        "id" to id, "caller" to "actor", "callee" to "friend", "status" to status,
+        "kind" to "voice", "transport" to "direct", "created_at" to Instant.now().toString(),
+    )
+    private fun snapshot() = obj(
+        "me" to obj("id" to "actor", "username" to "Alice", "owner" to true),
+        "people" to JSONArray().put(obj("id" to "friend", "username" to "Bob")),
+        "friends" to JSONArray().put(obj("id" to "friendship", "requester" to "actor", "recipient" to "friend", "status" to "accepted")),
+        "calls" to JSONArray().also { array -> remote?.let {array.put(it)} },
+        "blocks" to JSONArray().put("blocked"),
+        "blocked_profiles" to JSONArray().put(obj("id" to "blocked", "username" to "Carol")),
+        "unread" to obj("friend" to 3),
+    )
+
+    @Before fun prepare() = onMain {
+        val normal=Configuration(context.resources.configuration).apply{fontScale=1f}
+        @Suppress("DEPRECATION") context.resources.updateConfiguration(normal,context.resources.displayMetrics)
+        context.getSharedPreferences("owned_call", Context.MODE_PRIVATE).edit().clear().commit()
+        Conversations.clear()
+        CallRuntime.dismissed.clear()
+        Api.setTestSession(obj("user" to obj("id" to "actor"), "access_token" to "", "expires_at" to 9_999_999_999L))
+        Api.requestOverride = { action, body, _ ->
+            requests += action
+            handler?.invoke(action, body) ?: when(action) {
+                "snapshot" -> snapshot()
+                "messages", "owner_users", "owner_invites" -> JSONArray()
+                "call_start" -> { assertTrue("Service must promote before network", promoted); call(body.text("id")).also {remote=it} }
+                "call_accept" -> call(body.text("id"), "active").also { remote=it }
+                "call_heartbeat" -> remote ?: call(status="ended")
+                "call_end" -> { ended += body.text("id"); remote=null; JSONObject() }
+                else -> JSONObject()
+            }
+        }
+        CallRuntime.foregroundObserver = { promoted=true }
+        CallRuntime.mediaFactory = { _, _, _ -> object : OwnedCallMedia {
+            override fun start(transport: String) { starts.incrementAndGet() }
+            override fun update(call: JSONObject) {}
+            override fun stop() { stops.incrementAndGet() }
+        } }
+    }
+
+    @After fun cleanup() {
+        onMain { CallRuntime.coordinator?.end() }
+        compose.waitUntil(5_000) { CallRuntime.coordinator == null }
+        scenario?.close()
+        onMain {
+            Api.requestOverride=null;Api.authOverride=null;CallRuntime.mediaFactory=null
+            CallRuntime.foregroundObserver=null;CallPermissions.override=null
+            CallRuntime.error="";CallRuntime.dismissed.clear();CallAlerts.clear();Api.setTestSession(null)
+            context.getSharedPreferences("owned_call",Context.MODE_PRIVATE).edit().clear().commit()
+            Conversations.clear()
+        }
+    }
+
+    private fun launch(peer: Boolean = false) {
+        scenario=ActivityScenario.launch(Intent(context, MainActivity::class.java).apply {if(peer)putExtra("peer","friend")})
+        compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription(if(peer)"Voice call" else "Settings").fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    @Test fun realServicePromotesBeforeNetworkKeepsRingingClosedAndSurvivesRecreation() {
+        launch(peer=true)
+        compose.onNodeWithContentDescription("Voice call").performClick()
+        compose.waitUntil(5_000) { CallRuntime.coordinator?.call != null }
+        assertEquals(0, starts.get())
+        val original=CallRuntime.coordinator
+        scenario!!.recreate()
+        assertSame(original, CallRuntime.coordinator)
+        assertEquals(0, stops.get())
+        scenario!!.moveToState(Lifecycle.State.CREATED)
+        remote=call(remote!!.text("id"),"active")
+        compose.waitUntil(7_000) {starts.get()==1}
+        assertSame(original,CallRuntime.coordinator)
+        scenario!!.moveToState(Lifecycle.State.RESUMED)
+        scenario!!.recreate()
+        assertEquals(1,starts.get())
+        assertEquals(0,stops.get())
+        onMain {CallRuntime.coordinator!!.end()}
+        compose.waitUntil(5_000) {stops.get()==1}
+    }
+
+    @Test fun endingReleasesMediaWhileServerRequestIsHung() {
+        launch(peer=true)
+        compose.onNodeWithContentDescription("Voice call").performClick()
+        compose.waitUntil(5_000){remote!=null}
+        remote=call(remote!!.text("id"),"active")
+        compose.waitUntil(7_000){starts.get()==1}
+        handler={action,_->if(action=="call_end")awaitCancellation() else snapshot()}
+        onMain {CallRuntime.coordinator!!.end()}
+        compose.waitUntil(2_000){stops.get()==1&&CallRuntime.coordinator==null}
+    }
+
+    @Test fun deniedPermissionResultNeverStartsServiceOrNetwork() {
+        launch(peer=true)
+        onMain {CallPermissions.override={false}}
+        compose.onNodeWithContentDescription("Voice call").performClick()
+        compose.waitUntil(5_000){compose.onAllNodesWithText("Microphone permission is required for calls").fetchSemanticsNodes().isNotEmpty()}
+        assertFalse(promoted)
+        assertFalse(requests.contains("call_start"))
+        assertEquals(0,starts.get())
+    }
+
+    @Test fun staleNotificationAndAccountRevisionCannotEndCurrentCall() {
+        launch(peer=true)
+        compose.onNodeWithContentDescription("Voice call").performClick()
+        compose.waitUntil(5_000){CallRuntime.coordinator?.call!=null}
+        val owner=CallRuntime.coordinator!!
+        onMain {context.startService(Intent(context,CallService::class.java).setAction("END")
+            .putExtra("actor","actor").putExtra("revision",owner.session.revision-1).putExtra("call_id",owner.call!!.text("id")))}
+        compose.waitForIdle()
+        assertFalse(owner.closed)
+        assertTrue(ended.isEmpty())
+        onMain {Api.setTestSession(obj("user" to obj("id" to "other"),"access_token" to "","expires_at" to 9_999_999_999L))}
+        compose.waitUntil(5_000){owner.closed}
+        assertTrue(ended.isEmpty())
+    }
+
+    @Test fun interruptedMarkerEndsOnlyRecordedCallWithoutCapture() {
+        remote=call("other-device", "active")
+        onMain {CallRuntime.marker(context,CallSession.capture(),"owned-interrupted")}
+        launch()
+        compose.waitUntil(5_000){ended.contains("owned-interrupted")}
+        assertFalse(ended.contains("other-device"))
+        assertEquals(0,starts.get())
+        assertNull(CallRuntime.coordinator)
+    }
+
+    @Test fun friendSearchFailureStaysInDialogAndResetsOnReopen() {
+        launch()
+        handler={action,_->if(action=="lookup")throw IllegalStateException("Lookup offline") else snapshot()}
+        compose.onNodeWithContentDescription("Add friend").performClick()
+        compose.onNodeWithText("Username").performTextInput("Bob")
+        compose.onNodeWithText("Find friend").performClick()
+        compose.waitUntil(5_000){compose.onAllNodesWithText("Lookup offline").fetchSemanticsNodes().isNotEmpty()}
+        compose.onNodeWithText("Lookup offline").assertIsDisplayed()
+        compose.onNodeWithText("Cancel").performClick()
+        compose.onNodeWithContentDescription("Add friend").performClick()
+        compose.onNodeWithText("Lookup offline").assertDoesNotExist()
+        compose.onNodeWithText("Find friend").assertIsNotEnabled()
+    }
+
+    @Test fun delayedLookupCannotPopulateEditedQuery() {
+        val answer=CompletableDeferred<Unit>()
+        launch()
+        handler={action,_->if(action=="lookup"){answer.await();obj("id" to "friend","username" to "Old result")}else snapshot()}
+        compose.onNodeWithContentDescription("Add friend").performClick()
+        compose.onNodeWithText("Username").performTextInput("Bob")
+        compose.onNodeWithText("Find friend").performClick()
+        compose.onNodeWithText("Username").performTextReplacement("Carol")
+        answer.complete(Unit)
+        compose.waitForIdle()
+        compose.onNodeWithText("Old result").assertDoesNotExist()
+        compose.onNodeWithText("Send request").assertDoesNotExist()
+    }
+
+    @Test fun passwordFailureVisibleWithKeyboardLandscapeAndLargeText() {
+        launch()
+        scenario!!.onActivity {activity->
+            activity.requestedOrientation=ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            val configuration=Configuration(activity.resources.configuration).apply{fontScale=1.6f}
+            @Suppress("DEPRECATION") activity.resources.updateConfiguration(configuration,activity.resources.displayMetrics)
+        }
+        scenario!!.recreate()
+        handler={action,_->if(action=="password")throw IllegalStateException("Current password is incorrect")else snapshot()}
+        compose.onNodeWithContentDescription("Settings").performClick()
+        compose.onNodeWithText("Current password").performScrollTo().performTextInput("wrong")
+        compose.onNodeWithText("New password").performScrollTo().performTextInput("NewPassword123")
+        compose.onAllNodesWithText("Change password").onLast().performScrollTo().performClick()
+        compose.waitUntil(5_000){compose.onAllNodesWithText("Current password is incorrect").fetchSemanticsNodes().isNotEmpty()}
+        compose.onNodeWithText("Current password is incorrect").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Done").assertIsDisplayed().performClick()
+    }
+}
