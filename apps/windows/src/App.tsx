@@ -51,7 +51,7 @@ import {
 } from "./api";
 import { CallMedia, type MediaState } from "./media";
 import { Conversations } from "./conversations";
-import { endCallRemotely, newerCall, reconcileCalls } from "./call-lifecycle";
+import { endCallRemotely, newerCall, reconcileCalls, OwnedCalls } from "./call-lifecycle";
 
 function BrandMark({ size = 40 }: { size?: number }) {
   return (
@@ -332,26 +332,30 @@ function CallView({
   onChange,
   onError,
   onEnd,
+  onAccept,
 }: {
   call: Call;
   me: string;
   name: string;
   onChange: () => void;
   onError: (s: string) => void;
-  onEnd: (id: string, reason?: string) => void;
+  onEnd: (id: string, reason?: string, action?: string) => void;
+  onAccept: (call: Call) => Promise<void>;
 }) {
   const controller = useRef<CallMedia | null>(null);
   const ended = useRef(false), heartbeat = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const request = useRef(bindSessionApi()).current;
+  const owner = useRef(sessionRevision()).current;
+  const acceptingRef = useRef(false);
   function end(action = "call_end", reason = "Call ended") {
     if (ended.current) return;
     ended.current = true;
     clearTimeout(heartbeat.current);
     controller.current?.stop();
-    onEnd(call.id, reason);
-    void endCallRemotely(call.id, action, request);
+    if (isSessionCurrent(owner)) onEnd(call.id, reason, action);
   }
   const [media, setMedia] = useState<MediaState | null>(null),
+    [accepting, setAccepting] = useState(false),
     [quality, setQuality] = useState("Auto"),
     [fps, setFps] = useState(30),
     [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
@@ -414,10 +418,14 @@ function CallView({
           {call.callee === me && (
             <button
               className="primary"
+              disabled={accepting}
               onClick={() =>
                 execute(async () => {
-                  await request("call_accept", { id: call.id });
-                  if (!ended.current) onChange();
+                  if (acceptingRef.current) return;
+                  acceptingRef.current = true;
+                  setAccepting(true);
+                  try { await onAccept(call); if (!ended.current) onChange(); }
+                  finally { acceptingRef.current = false; if (!ended.current) setAccepting(false); }
                 })
               }
             >
@@ -572,6 +580,8 @@ export default function App() {
     lastTyping = useRef(0), fetching = useRef<number | null>(null),
     lastCalls = useRef(new Set<string>()), endedCalls = useRef(new Set<string>()),
     pendingCallRef = useRef<Call | null>(null),
+    ownedCalls = useRef(new OwnedCalls()), recoveredSession = useRef<number | undefined>(undefined),
+    acceptingCalls = useRef(new Set<string>()),
     conversations = useRef(new Conversations()), selectionRevision = useRef(0), dialogRevision = useRef(0),
     lookupRevision = useRef(0), followBottom = useRef(true), loadingHistory = useRef(false),
     catchUp = useRef<() => void>(() => {}), readVisible = useRef<() => void>(() => {}),
@@ -610,6 +620,8 @@ export default function App() {
     selectionRevision.current++;
     fetching.current = null;
     conversations.current.clear();
+    ownedCalls.current.reset();
+    acceptingCalls.current.clear();
     endedCalls.current.clear();
     lastCalls.current.clear();
     readThrough.current.clear();
@@ -639,6 +651,7 @@ export default function App() {
       data.calls = reconcileCalls(previousCalls, data.calls);
       for (const item of data.calls) {
         if (item.status !== "ringing" && item.status !== "active") {
+          ownedCalls.current.confirmed(data.me.id, item.id);
           endedCalls.current.add(item.id);
           if (previouslyLive?.id === item.id) setCallEnded("Call ended");
         }
@@ -651,7 +664,7 @@ export default function App() {
       snapshotRef.current = data;
       setSnapshot(data);
       setConnection("Connected");
-      const c = activeCall(data.calls);
+      const c = activeCall(data.calls.filter((item) => ownedCalls.current.visible(data.me.id, item)));
       if (c) setCallEnded("");
       if (c?.callee === data.me.id && c.status === "ringing" && !lastCalls.current.has(c.id)) {
         lastCalls.current.add(c.id);
@@ -684,6 +697,11 @@ export default function App() {
   useEffect(() => {
     if (!signedIn) return;
     const owner = sessionRevision(), request = bindSessionApi();
+    const actor = currentSession()?.user.id;
+    if (actor && recoveredSession.current !== owner) {
+      recoveredSession.current = owner;
+      for (const interrupted of ownedCalls.current.recovery(actor)) endCall(interrupted.callId, "Previous call ended");
+    }
     let stopped = false, timer: ReturnType<typeof setTimeout> | undefined, scheduled: ReturnType<typeof setTimeout> | undefined;
     const poll = async () => {
       await refresh();
@@ -791,7 +809,7 @@ export default function App() {
     return () => { stopped = true; cancelAnimationFrame(frame); readVisible.current = () => {}; };
   }, [messages, selected, modal, signedIn]);
   const me = snapshot?.me, peer = snapshot?.people.find((person) => person.id === selected),
-    call = (snapshot ? activeCall(snapshot.calls.filter((item) => !endedCalls.current.has(item.id))) : undefined) ||
+    call = (snapshot ? activeCall(snapshot.calls.filter((item) => !endedCalls.current.has(item.id) && ownedCalls.current.visible(snapshot.me.id, item))) : undefined) ||
       (pendingCall && !endedCalls.current.has(pendingCall.id) ? pendingCall : undefined);
   const execute = (fn: () => Promise<unknown>) => {
     const owner = sessionRevision(), dialog = modalRef.current, generation = dialogRevision.current;
@@ -802,17 +820,51 @@ export default function App() {
       else setError(e.message);
     });
   };
-  function endCall(id: string, reason = "Call ended") {
+  async function cleanupCall(actor: string, id: string, action = "call_end", request = bindSessionApi()) {
+    if (await endCallRemotely(id, action, request)) ownedCalls.current.confirmed(actor, id);
+  }
+  function logOut() {
+    const actor = currentSession()?.user.id;
+    const callIds = actor ? ownedCalls.current.identities(actor).map((item) => item.callId) : [];
+    void logout(actor ? { actor, callIds, onEnded: (id) => ownedCalls.current.confirmed(actor, id) } : undefined).catch(() => {});
+  }
+  function endCall(id: string, reason = "Call ended", action = "call_end") {
+    const actor = currentSession()?.user.id;
     endedCalls.current.add(id);
+    if (actor) ownedCalls.current.release(actor, id);
     if (pendingCallRef.current?.id === id) { pendingCallRef.current = null; setPendingCall(null); }
     setCallEnded(reason);
     setSnapshot((value) => value && ({ ...value, calls: value.calls.filter((item) => item.id !== id) }));
     if (snapshotRef.current) snapshotRef.current = { ...snapshotRef.current, calls: snapshotRef.current.calls.filter((item) => item.id !== id) };
+    if (actor) void cleanupCall(actor, id, action);
+  }
+  async function acceptCall(call: Call) {
+    const actor = currentSession()?.user.id, owner = sessionRevision(), request = bindSessionApi();
+    if (!actor || call.callee !== actor || endedCalls.current.has(call.id)) return;
+    const key = `${owner}:${call.id}`;
+    if (acceptingCalls.current.has(key)) return;
+    acceptingCalls.current.add(key);
+    try {
+      ownedCalls.current.claim(actor, call.id);
+      const saved = await request<Call>("call_accept", { id: call.id });
+      if (!isSessionCurrent(owner)) return;
+      if (endedCalls.current.has(call.id)) { void cleanupCall(actor, call.id, "call_end", request); return; }
+      const value = snapshotRef.current;
+      if (value) {
+        const updated = { ...value, calls: [...value.calls.filter((item) => item.id !== saved.id), newerCall(value.calls.find((item) => item.id === saved.id), saved)] };
+        snapshotRef.current = updated;
+        setSnapshot(updated);
+      }
+    } catch (error) {
+      if (isSessionCurrent(owner)) endCall(call.id);
+      throw error;
+    } finally { acceptingCalls.current.delete(key); }
   }
   async function startCall(peer: string, kind: "voice" | "video") {
     const account = currentSession()?.user.id, owner = sessionRevision(), request = bindSessionApi();
     if (!account || pendingCallRef.current || activeCall(snapshotRef.current?.calls || [])) return;
     const id = crypto.randomUUID(), now = new Date().toISOString();
+    ownedCalls.current.claim(account, id);
     const pending: Call = { id, caller: account, callee: peer, kind, status: "ringing", transport: "direct", created_at: now, updated_at: now };
     pendingCallRef.current = pending;
     setPendingCall(pending);
@@ -820,7 +872,7 @@ export default function App() {
     try {
       const saved = await request<Call>("call_start", { id, peer, kind }, { timeoutMs: 10000 });
       if (!isSessionCurrent(owner)) return;
-      if (endedCalls.current.has(id)) { void endCallRemotely(saved.id, "call_end", request); return; }
+      if (endedCalls.current.has(id)) { void cleanupCall(account, id, "call_end", request); return; }
       pendingCallRef.current = null;
       setPendingCall(null);
       const value = snapshotRef.current;
@@ -835,7 +887,6 @@ export default function App() {
       // A snapshot may already have confirmed creation while its response was lost.
       if (!endedCalls.current.has(id) && snapshotRef.current?.calls.some((item) => item.id === id)) return;
       if (!endedCalls.current.has(id)) { endCall(id); setError((e as Error).message); }
-      void endCallRemotely(id, "call_end", request);
     }
   }
   async function send(e: FormEvent) {
@@ -1026,7 +1077,7 @@ export default function App() {
           </div>
           <IconButton
             title="Log out"
-            onClick={() => { void logout().catch(() => {}); }}
+            onClick={logOut}
           >
             <LogOut size={17} />
           </IconButton>
@@ -1118,6 +1169,7 @@ export default function App() {
             onChange={() => void refresh()}
             onError={setError}
             onEnd={endCall}
+            onAccept={acceptCall}
           />
         )}
         {peer ? (

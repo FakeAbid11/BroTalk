@@ -104,9 +104,8 @@ class CallService : Service() {
                                 session) { reason -> CallRuntime.error = reason; owned?.end() }
                     },
                     saveMarker = { id ->
-                        val saved = getSharedPreferences("owned_call", MODE_PRIVATE)
-                        if (id != null || saved.getString("id", null) == markerId) CallRuntime.marker(this, session, id)
-                        if (id != null) markerId = id
+                        if(id!=null){CallRuntime.marker(this,session,id);markerId=id}
+                        else markerId?.let {CallRuntime.clearMarker(this,session,it)}
                     },
                     finished = { stopForeground(STOP_FOREGROUND_REMOVE); stopSelf() },
                     reportError = { CallRuntime.error = it },

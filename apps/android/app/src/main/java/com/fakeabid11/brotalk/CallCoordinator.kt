@@ -122,6 +122,7 @@ internal class CallCoordinator(
     }
 
     fun end(id: String = ownedId) = enqueue { endNow(id) }
+    fun sessionEnded() = enqueue {endNow(ownedId,notifyServer=false,preserveMarker=true)}
 
     private fun fail(message: String, id: String) {
         if (closed) return
@@ -130,7 +131,7 @@ internal class CallCoordinator(
         endNow(id)
     }
 
-    private fun endNow(id: String, notifyServer: Boolean = true) {
+    private fun endNow(id: String, notifyServer: Boolean = true, preserveMarker: Boolean = false) {
         if (closed) return
         closed = true
         if(session.isCurrent()) CallRuntime.notice = "Call ended"
@@ -142,7 +143,7 @@ internal class CallCoordinator(
         call = null
         CallRuntime.dismissed += id
         CallAlerts.actionSucceeded(id)
-        if (notifyServer && id.isNotEmpty()) cleanup(id) else if (!notifyServer) saveMarker(null)
+        if (notifyServer && id.isNotEmpty()) cleanup(id) else if (!notifyServer && !preserveMarker) saveMarker(null)
         finished()
     }
 
@@ -165,6 +166,7 @@ internal object CallRuntime {
     internal var mediaFactory: ((Context, JSONObject, CallSession) -> OwnedCallMedia)? = null
     internal var foregroundObserver: (() -> Unit)? = null
     private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val markerLock = Any()
 
     fun request(context: Context, session: CallSession, action: String, body: JSONObject) {
         if (!session.isCurrent()) return
@@ -181,32 +183,40 @@ internal object CallRuntime {
         dismissed += id
         notice = "Call ended"
         val owned = coordinator
-        if (owned != null && owned.call?.text("id") == id) owned.end(id)
+        if (owned != null && owned.ownedId == id) owned.end(id)
         else {
             CallAlerts.actionSucceeded(id)
             cleanup(cleanupScope, session, id, { action, body -> Api.callAt(session.revision, action, body) }) {}
         }
     }
 
-    fun sessionEnded() { coordinator?.end(); dismissed.clear();notice="";error="" }
-    fun sessionChanged() { cleanupScope.launch { coordinator?.takeUnless { it.session.isCurrent() }?.end() } }
+    fun sessionEnded() { coordinator?.sessionEnded(); dismissed.clear();notice="";error="" }
+    fun sessionChanged() { cleanupScope.launch { coordinator?.takeUnless { it.session.isCurrent() }?.sessionEnded() } }
 
-    fun marker(context: Context, session: CallSession, id: String?) {
+    internal fun markers(context: Context): OwnedCallMarkers = synchronized(markerLock) {
         val preferences = context.getSharedPreferences("owned_call", Context.MODE_PRIVATE)
-        if (id == null) {
-            if (preferences.getString("actor", null) == session.actor) preferences.edit().clear().commit()
-        } else preferences.edit().putString("actor", session.actor).putString("id", id).commit()
+        val store = OwnedCallMarkers({preferences.getString("entries",null)}, {value->preferences.edit().putString("entries",value).commit()}, markerLock)
+        val oldActor=preferences.getString("actor",null)
+        val oldId=preferences.getString("id",null)
+        if(oldActor!=null&&oldId!=null){store.add(OwnedCallMarker(oldActor,oldId));preferences.edit().remove("actor").remove("id").commit()}
+        store
+    }
+    fun marker(context: Context, session: CallSession, id: String) {
+        synchronized(markerLock){markers(context).add(OwnedCallMarker(session.actor,id))}
+    }
+    fun clearMarker(context: Context, session: CallSession, id: String) {
+        synchronized(markerLock){markers(context).remove(OwnedCallMarker(session.actor,id))}
     }
 
     fun reconcileInterrupted(context: Context) {
-        val saved = context.getSharedPreferences("owned_call", Context.MODE_PRIVATE)
-        val actor = saved.getString("actor", null) ?: return
-        val id = saved.getString("id", null) ?: return
         val session = CallSession.capture()
-        if (!session.isCurrent() || actor != session.actor || coordinator != null) return
-        dismissed += id
-        cleanup(cleanupScope, session, id, { action, body -> Api.callAt(session.revision, action, body) }) {
-            if (saved.getString("id", null) == id) marker(context, session, null)
+        if (!session.isCurrent()) return
+        val pending=markers(context).all().filter {it.actor==session.actor&&it.id!=coordinator?.ownedId}
+        pending.forEach {entry->
+            dismissed += entry.id
+            cleanup(cleanupScope, session, entry.id, { action, body -> Api.callAt(session.revision, action, body) }) {
+                clearMarker(context,session,entry.id)
+            }
         }
     }
 

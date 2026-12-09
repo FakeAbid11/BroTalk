@@ -1,6 +1,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { createClient } from "@supabase/supabase-js";
 import type { Session } from "../../../packages/contracts";
+import { retryCallEnd } from "./call-cleanup";
 export const serviceUrl = import.meta.env?.VITE_SUPABASE_URL || "";
 const publicKey = import.meta.env?.VITE_SUPABASE_PUBLISHABLE_KEY || "";
 export const supabase = serviceUrl && publicKey ? createClient(serviceUrl, publicKey, {
@@ -169,10 +170,22 @@ export async function authenticate(action: string, body: Record<string, unknown>
   }
   return data;
 }
-export async function logout() {
-  const token = session?.access_token;
+export async function logout(ownedCalls?: { actor: string; callIds: string[]; onEnded: (id: string) => void }) {
+  const token = session?.access_token, actor = session?.user.id;
   const clearing = setSession(null); // Invalidate requests before any network or storage wait.
   expired();
-  if (token) void raw("logout", {}, token, { timeoutMs: 3000 }).catch(() => {});
+  if (token) void (async () => {
+    if (ownedCalls && ownedCalls.actor === actor) await Promise.all([...new Set(ownedCalls.callIds)].map(async (callId) => {
+      // This capability can only end the exact call supplied by its local owner.
+      // It never refreshes or reads a later session's credentials.
+      const cleanup: typeof api = async <T = unknown>(action: string, body: Record<string, unknown> = {}, options: RequestOptions = {}) => {
+        if (action !== "call_end" || body.id !== callId) throw new SessionChangedError();
+        const signal = AbortSignal.timeout(options.timeoutMs ?? 3000);
+        return bounded(raw("call_end", { id: callId }, token, { ...options, signal }), signal) as Promise<T>;
+      };
+      if (await retryCallEnd(callId, "call_end", cleanup, isSessionError)) ownedCalls.onEnded(callId);
+    }));
+    await raw("logout", {}, token, { timeoutMs: 3000 });
+  })().catch(() => {});
   await clearing;
 }

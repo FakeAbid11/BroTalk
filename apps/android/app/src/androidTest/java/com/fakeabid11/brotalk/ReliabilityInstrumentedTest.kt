@@ -15,6 +15,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.*
@@ -166,6 +167,61 @@ class ReliabilityInstrumentedTest {
         scenario!!.recreate()
         assertEquals(1,starts.get())
         assertEquals(0,stops.get())
+    }
+
+    @Test fun endDuringPendingAcceptanceClosesOwnerAndDuplicateAcceptCannotCapture() {
+        val answer=CompletableDeferred<Unit>()
+        val returned=AtomicInteger()
+        remote=call().put("caller","friend").put("callee","actor")
+        val id=remote!!.text("id")
+        handler={action,body->when(action){
+            "call_accept" -> {answer.await();returned.incrementAndGet();call(id,"active").put("caller","friend").put("callee","actor")}
+            "call_end" -> {ended+=body.text("id");JSONObject()}
+            "snapshot" -> snapshot()
+            "messages" -> JSONArray()
+            else -> JSONObject()
+        }}
+        scenario=ActivityScenario.launch(Intent(context,MainActivity::class.java))
+        compose.waitUntil(5_000){compose.onAllNodesWithText("Accept").fetchSemanticsNodes().isNotEmpty()}
+        compose.onNodeWithText("Accept").performClick()
+        compose.waitUntil(5_000){CallRuntime.coordinator?.ownedId==id}
+        onMain {CallRuntime.request(context,CallSession.capture(),"call_accept",obj("id" to id,"kind" to "voice"))}
+        compose.waitForIdle()
+        assertEquals(1,requests.count {it=="call_accept"})
+        onMain {CallRuntime.end(context,id)}
+        compose.waitUntil(5_000){CallRuntime.coordinator==null}
+        answer.complete(Unit)
+        compose.waitUntil(5_000){returned.get()==1}
+        compose.waitForIdle()
+        assertEquals(0,starts.get())
+        assertEquals(listOf(id),ended.toList())
+    }
+
+    @Test fun logoutInvalidatesImmediatelyAndCleansExactOldOwnedIds() {
+        val finishEnd=CompletableDeferred<Unit>()
+        val oldRevisions=CopyOnWriteArrayList<Long>()
+        var oldRevision=0L
+        onMain {
+            oldRevision=Api.sessionRevision
+            CallRuntime.marker(context,CallSession.capture(),"owned-old")
+            CallRuntime.marker(context,CallSession("another",99),"another-account")
+            Api.requestOverride={action,body,revision->
+                when(action){
+                    "call_end"->{oldRevisions+=revision;assertEquals("owned-old",body.text("id"));finishEnd.await();JSONObject()}
+                    "logout"->{oldRevisions+=revision;JSONObject()}
+                    else->JSONObject()
+                }
+            }
+            runBlocking {Api.logout()}
+            assertNull(Api.session)
+            Api.setTestSession(obj("user" to obj("id" to "new-login"),"access_token" to "","expires_at" to 9_999_999_999L))
+        }
+        compose.waitUntil(5_000){oldRevisions.isNotEmpty()}
+        assertEquals("new-login",Api.me)
+        finishEnd.complete(Unit)
+        compose.waitUntil(5_000){oldRevisions.size==2}
+        assertTrue(oldRevisions.all {it==oldRevision})
+        assertEquals(listOf(OwnedCallMarker("another","another-account")),CallRuntime.markers(context).all())
     }
 
     @Test fun accountChangeDuringPermissionResultCannotStartCall() {

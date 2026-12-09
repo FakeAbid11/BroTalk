@@ -10,7 +10,7 @@ Windows requests capture a session revision. Logout invalidates outstanding work
 
 Fallback recovery allows three attempts within 30 seconds, separated by one- and three-second delays. Failed resources are released, media intent remains, and permission/session/unsafe-microphone failures terminate immediately. Local ending is independent of the server; termination retries are bounded to three attempts within ten seconds.
 
-Only an owned-call cleanup identity persists after Android process death. Reopening reconciles that identity without restoring microphone, camera, or projection capture. Screen sharing continues to require fresh Android consent.
+Only owned-call cleanup identities persist after process death on either platform. Reopening reconciles identities for the signed-in account without restoring microphone, camera, or projection capture. Calls active on another device are never automatically adopted or ended. Screen sharing continues to require fresh Android consent.
 
 ## Messages and compatibility
 

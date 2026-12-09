@@ -1,5 +1,50 @@
 import { bindSessionApi, isSessionError } from "./api";
 import type { Call } from "../../../packages/contracts";
+import { retryCallEnd } from "./call-cleanup";
+
+export const callCleanupKey = "brotalk.call-cleanup";
+type CleanupMarker = { actor: string; callId: string };
+type MarkerStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+
+/** A persisted marker permits cleanup only. Capture requires explicit ownership in this process. */
+export class OwnedCalls {
+  private owned = new Set<string>();
+  constructor(private storage: MarkerStorage = localStorage) {}
+  owns(actor: string, callId: string) { return this.owned.has(`${actor}:${callId}`); }
+  current(actor: string) {
+    const prefix = `${actor}:`;
+    return [...this.owned].find((key) => key.startsWith(prefix))?.slice(prefix.length);
+  }
+  private markers(): CleanupMarker[] {
+    try {
+      const value = JSON.parse(this.storage.getItem(callCleanupKey) || "null");
+      return (Array.isArray(value) ? value : value ? [value] : []).filter((item): item is CleanupMarker =>
+        typeof item?.actor === "string" && !!item.actor && typeof item.callId === "string" && !!item.callId);
+    } catch { return []; }
+  }
+  identities(actor: string) { return this.markers().filter((item) => item.actor === actor); }
+  claim(actor: string, callId: string) {
+    const markers = this.markers().filter((item) => item.actor !== actor || item.callId !== callId);
+    this.storage.setItem(callCleanupKey, JSON.stringify([...markers, { actor, callId }]));
+    this.owned.add(`${actor}:${callId}`);
+  }
+  release(actor: string, callId: string) { this.owned.delete(`${actor}:${callId}`); }
+  reset() { this.owned.clear(); }
+  recovery(actor: string): CleanupMarker[] {
+    return this.identities(actor).filter((item) => !this.owns(actor, item.callId));
+  }
+  confirmed(actor: string, callId: string) {
+    this.release(actor, callId);
+    try {
+      const remaining = this.markers().filter((item) => item.actor !== actor || item.callId !== callId);
+      if (remaining.length) this.storage.setItem(callCleanupKey, JSON.stringify(remaining));
+      else this.storage.removeItem(callCleanupKey);
+    } catch {}
+  }
+  visible(actor: string, call: Call) {
+    return this.owns(actor, call.id) || (call.status === "ringing" && call.callee === actor);
+  }
+}
 
 /** Responses may arrive out of order; a call can only advance towards ended. */
 export function newerCall(previous: Call | undefined, incoming: Call): Call {
@@ -22,20 +67,6 @@ export function reconcileCalls(previous: Call[], incoming: Call[]): Call[] {
 }
 
 /** Local termination happens at the caller before this bounded server cleanup. */
-export async function endCallRemotely(id: string, action = "call_end", request = bindSessionApi()) {
-  const deadline = Date.now() + 10000;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    if (attempt) await new Promise((resolve) => setTimeout(resolve, attempt === 1 ? 250 : 750));
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) return;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      await Promise.race([
-        request(action, { id }, { timeoutMs: Math.min(3000, remaining) }),
-        new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("Call cleanup timed out")), Math.min(3000, remaining)); }),
-      ]);
-      return;
-    } catch (error) { if (isSessionError(error)) return; }
-    finally { clearTimeout(timer); }
-  }
+export async function endCallRemotely(id: string, action = "call_end", request = bindSessionApi()): Promise<boolean> {
+  return retryCallEnd(id, action, request, isSessionError);
 }

@@ -28,6 +28,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.coroutineScope
 
 fun obj(vararg pairs: Pair<String, Any?>) = JSONObject().apply { pairs.forEach { put(it.first, it.second ?: JSONObject.NULL) } }
 fun JSONArray.objects(): List<JSONObject> = (0 until length()).map { getJSONObject(it) }
@@ -38,6 +40,7 @@ internal class ApiRevision(val revision: Long) : AbstractCoroutineContextElement
 }
 object Api {
     private lateinit var preferences: android.content.SharedPreferences
+    private lateinit var appContext: Context
     private val http = OkHttpClient.Builder().callTimeout(30, TimeUnit.SECONDS).build()
     private val mutex = Mutex()
     private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -48,6 +51,7 @@ object Api {
     val me: String get() = session?.optJSONObject("user")?.text("id") ?: ""
     fun init(context: Context) {
         if (::preferences.isInitialized) return
+        appContext = context.applicationContext
         val key = MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build()
         preferences = EncryptedSharedPreferences.create(context, "credentials", key, EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV, EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM)
         val revision = preferences.getLong("revision", 0) + 1
@@ -122,17 +126,32 @@ object Api {
     }
     suspend fun logout() {
         val old = sessionSnapshot()
+        val oldActor=old.value?.optJSONObject("user")?.text("id").orEmpty()
+        val oldSession=CallSession(oldActor,old.revision)
+        val ownedIds=CallRuntime.markers(appContext).all().filter {it.actor==oldActor}.map {it.id}
         val token = old.value?.text("access_token")
         val handler = requestOverride
         // Invalidate in-flight work before a slow or unreachable logout endpoint.
         save(null)
         cleanupScope.launch {
+            suspend fun oldRequest(action: String, body: JSONObject): Any =
+                if (BuildConfig.DEBUG && handler != null) handler(action,body,old.revision)
+                else raw(action,body,token,old.revision)
+            // Only this installation's persisted IDs may use the captured old credential.
+            // Local invalidation above is immediate; no continuation can adopt a new login.
             withTimeoutOrNull(10_000) {
-                runCatching {
-                    if (BuildConfig.DEBUG && handler != null) handler("logout", JSONObject(), old.revision)
-                    else if (!token.isNullOrEmpty()) raw("logout", JSONObject(), token, old.revision)
+                coroutineScope {
+                    ownedIds.forEach {id->launch {
+                        runCatching {
+                            boundedRetry(3,10_000,longArrayOf(1_000,3_000)) {
+                                withTimeout(2_500){oldRequest("call_end",obj("id" to id))}
+                            }
+                            CallRuntime.clearMarker(appContext,oldSession,id)
+                        }
+                    }}
                 }
             }
+            withTimeoutOrNull(5_000){runCatching {if(handler!=null || !token.isNullOrEmpty())oldRequest("logout",JSONObject())}}
         }
     }
 }

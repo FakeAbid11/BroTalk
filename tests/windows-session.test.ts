@@ -76,6 +76,64 @@ test("offline logout invalidates memory and UI before its network response", asy
   network.resolve(Response.json({}));
 });
 
+test("logout ends only captured owned identities with old credentials before revoking the old session", async (t) => {
+  await setSession(session("old"));
+  const ending = deferred<Response>(), revoked = deferred<void>();
+  const requests: Array<{ action: string; id?: string; token: string | null }> = [];
+  const confirmed: string[] = [];
+  t.mock.method(globalThis, "fetch", async (_url: unknown, init?: RequestInit) => {
+    const { action, body } = JSON.parse(init!.body as string);
+    requests.push({ action, id: body.id, token: new Headers(init!.headers).get("Authorization") });
+    if (action === "call_end") return ending.promise;
+    revoked.resolve();
+    return Response.json({});
+  });
+  const loggingOut = logout({ actor: "old", callIds: ["owned-call"], onEnded: (id) => confirmed.push(id) });
+  assert.equal(currentSession(), null);
+  await loggingOut;
+  assert.deepEqual(requests.map((item) => item.action), ["call_end"]);
+  await setSession(session("new"));
+  ending.resolve(Response.json({ status: "ended" }));
+  await revoked.promise;
+  assert.deepEqual(confirmed, ["owned-call"]);
+  assert.deepEqual(requests, [
+    { action: "call_end", id: "owned-call", token: "Bearer old-access" },
+    { action: "logout", id: undefined, token: "Bearer old-access" },
+  ]);
+  assert.equal(currentSession()?.user.id, "new");
+});
+
+test("logout ignores cleanup identities from another account", async (t) => {
+  await setSession(session("old"));
+  const actions: string[] = [];
+  t.mock.method(globalThis, "fetch", async (_url: unknown, init?: RequestInit) => {
+    actions.push(JSON.parse(init!.body as string).action);
+    return Response.json({});
+  });
+  await logout({ actor: "other", callIds: ["unrelated-call"], onEnded: () => assert.fail("Foreign marker must not be cleared") });
+  assert.deepEqual(actions, ["logout"]);
+});
+
+test("delayed start and accept responses after logout cannot restore call ownership through the old session", async (t) => {
+  for (const action of ["call_start", "call_accept"]) {
+    await setSession(session("old"));
+    const response = deferred<Response>(), entered = deferred<void>();
+    const fetch = t.mock.method(globalThis, "fetch", async (_url: unknown, init?: RequestInit) => {
+      const request = JSON.parse(init!.body as string);
+      if (request.action === action) { entered.resolve(); return response.promise; }
+      return Response.json({});
+    });
+    const rejected = assert.rejects(api(action, { id: "owned-call" }), SessionChangedError);
+    await entered.promise;
+    await logout();
+    await setSession(session("new"));
+    response.resolve(Response.json({ id: "owned-call", status: "active" }));
+    await rejected;
+    assert.equal(currentSession()?.user.id, "new");
+    fetch.mock.restore();
+  }
+});
+
 test("a stale authentication response cannot replace a newer login", async (t) => {
   await setSession(null);
   const first = deferred<Response>(), entered = deferred<void>();
