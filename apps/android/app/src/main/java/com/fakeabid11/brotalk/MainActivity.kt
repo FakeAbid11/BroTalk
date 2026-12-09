@@ -12,11 +12,12 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -32,13 +33,12 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
@@ -51,31 +51,49 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.UUID
 
-private val Background=Color(0xff24262b)
-private val Panel=Color(0xff202227)
-private val Accent=Color(0xff8492ee)
+private val Background = BroTalkColors.Background
+private val Panel = BroTalkColors.Panel
 class MainActivity : ComponentActivity() {
     var deepPeer by mutableStateOf<String?>(null)
     var deepCall by mutableStateOf<String?>(null)
-    override fun onCreate(savedInstanceState: Bundle?) { super.onCreate(savedInstanceState);deepPeer=intent.getStringExtra("peer");deepCall=intent.getStringExtra("call_id");setContent { MaterialTheme(colorScheme=darkColorScheme(primary=Accent,background=Background,surface=Panel,surfaceVariant=Color(0xff343740))) { Surface(Modifier.fillMaxSize()) { BroTalk(this) } } } }
+    override fun onCreate(savedInstanceState: Bundle?) { super.onCreate(savedInstanceState);deepPeer=intent.getStringExtra("peer");deepCall=intent.getStringExtra("call_id");setContent { BroTalkTheme { Surface(Modifier.fillMaxSize()) { BroTalk(this) } } } }
     override fun onStart() { super.onStart(); CallAlerts.setForeground(true) }
     override fun onStop() { CallAlerts.setForeground(false); super.onStop() }
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent);setIntent(intent);deepPeer=intent.getStringExtra("peer");deepCall=intent.getStringExtra("call_id");CallAlerts.hint() }
 }
-@Composable private fun Avatar(name: String,size:Int=42){Box(Modifier.size(size.dp).background(Color.hsl(((name.sumOf { it.code }*13)%360).toFloat(),.2f,.34f),RoundedCornerShape((size*.32f).dp)),contentAlignment=Alignment.Center){Text(name.take(2).uppercase(),fontWeight=FontWeight.SemiBold,fontSize=(size*.32).sp)}}
-@Composable private fun ActionIcon(label:String,icon:ImageVector,action:()->Unit){IconButton(onClick=action){Icon(icon,label)}}
+@Composable private fun Avatar(name: String, size: Int = 40) { BroTalkAvatar(name, size.dp) }
+@Composable private fun ActionIcon(label: String, icon: ImageVector, action: () -> Unit) {
+    IconButton(onClick = action, modifier = Modifier.size(48.dp)) {
+        Icon(icon, label, modifier = Modifier.size(24.dp), tint = BroTalkColors.Secondary)
+    }
+}
 @Composable private fun AuthScreen(onLogin:()->Unit,onError:(String)->Unit){
     var mode by remember { mutableStateOf("login") };var username by remember {mutableStateOf("")};var password by remember {mutableStateOf("")};var code by remember {mutableStateOf("")};var busy by remember {mutableStateOf(false)};val scope=rememberCoroutineScope()
-    Column(Modifier.fillMaxSize().imePadding().padding(28.dp),verticalArrangement=Arrangement.Center){
-        Icon(Icons.Default.ChatBubbleOutline,null,tint=Accent,modifier=Modifier.size(46.dp));Spacer(Modifier.height(22.dp));Text("BroTalk",fontSize=34.sp,fontWeight=FontWeight.Bold)
-        Text(if(mode=="login")"Your people. One conversation away." else "Private by invitation.",color=Color(0xffa9adb8));Spacer(Modifier.height(28.dp))
-        Text(if(mode=="login")"Welcome back" else if(mode=="register")"Join your friends" else if(mode=="bootstrap")"Set up owner account" else "Reset password",fontSize=22.sp,fontWeight=FontWeight.SemiBold)
-        OutlinedTextField(username,{username=it.take(24)},label={Text("Username")},singleLine=true,modifier=Modifier.fillMaxWidth().padding(top=18.dp))
-        OutlinedTextField(password,{password=it.take(128)},label={Text(if(mode=="reset")"New password" else "Password")},singleLine=true,visualTransformation=PasswordVisualTransformation(),keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password),modifier=Modifier.fillMaxWidth().padding(top=12.dp))
-        if(mode!="login")OutlinedTextField(code,{code=it},label={Text(if(mode=="register")"Invitation code" else if(mode=="bootstrap")"Owner setup code" else "Reset code")},visualTransformation=PasswordVisualTransformation(),singleLine=true,modifier=Modifier.fillMaxWidth().padding(top=12.dp))
-        Button(onClick={busy=true;scope.launch {runCatching {Api.auth(mode,username,password,code)}.onSuccess {if(mode=="reset"){mode="login";onError("Password reset. Log in now.")}else onLogin()}.onFailure {onError(it.message ?: "Could not sign in")};busy=false}},enabled=!busy&&username.isNotBlank()&&password.isNotEmpty(),modifier=Modifier.fillMaxWidth().padding(top=22.dp)){Text(if(busy)"Please wait…" else if(mode=="login")"Log in" else if(mode=="register")"Create account" else "Continue")}
-        TextButton(onClick={mode=if(mode=="login")"register" else "login"}){Text(if(mode=="login")"Have an invitation? Create account" else "Back to log in")}
-        if(mode=="login")Row {TextButton(onClick={mode="reset"}){Text("Forgot password?")};TextButton(onClick={mode="bootstrap";username="FakeAbid"}){Text("Owner setup")}}
+    Column(
+        Modifier.fillMaxSize().safeDrawingPadding().imePadding().verticalScroll(rememberScrollState()).padding(24.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Column(Modifier.widthIn(max = 440.dp).fillMaxWidth()) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Icon(painterResource(R.drawable.ic_brotalk), null, tint = Color.Unspecified, modifier = Modifier.size(48.dp))
+                Text("BroTalk", style = MaterialTheme.typography.headlineMedium)
+            }
+            Text("Messages and calls for your circle", color = BroTalkColors.Secondary, modifier = Modifier.padding(top = 12.dp))
+            Spacer(Modifier.height(32.dp))
+            Text(if(mode=="login")"Log in" else if(mode=="register")"Join your friends" else if(mode=="bootstrap")"Set up owner account" else "Reset password", style = MaterialTheme.typography.headlineSmall)
+            if (mode == "register") Text("Use the invitation shared with you", color = BroTalkColors.Secondary, modifier = Modifier.padding(top = 8.dp))
+            OutlinedTextField(username,{username=it.take(24)},label={Text("Username")},singleLine=true,modifier=Modifier.fillMaxWidth().padding(top=16.dp))
+            OutlinedTextField(password,{password=it.take(128)},label={Text(if(mode=="reset")"New password" else "Password")},singleLine=true,visualTransformation=PasswordVisualTransformation(),keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password),modifier=Modifier.fillMaxWidth().padding(top=12.dp))
+            if(mode!="login")OutlinedTextField(code,{code=it},label={Text(if(mode=="register")"Invitation code" else if(mode=="bootstrap")"Owner setup code" else "Reset code")},visualTransformation=PasswordVisualTransformation(),singleLine=true,modifier=Modifier.fillMaxWidth().padding(top=12.dp))
+            Button(onClick={busy=true;scope.launch {runCatching {Api.auth(mode,username,password,code)}.onSuccess {if(mode=="reset"){mode="login";onError("Password reset. Log in now.")}else onLogin()}.onFailure {onError(it.message ?: "Could not sign in")};busy=false}},enabled=!busy&&username.isNotBlank()&&password.isNotEmpty(),shape=MaterialTheme.shapes.small,modifier=Modifier.fillMaxWidth().padding(top=24.dp).heightIn(min=52.dp)){Text(if(busy)"Please wait…" else if(mode=="login")"Log in" else if(mode=="register")"Create account" else "Continue")}
+            TextButton(onClick={mode=if(mode=="login")"register" else "login"}, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(if(mode=="login")"Have an invitation? Create account" else "Back to log in") }
+            if(mode=="login") {
+                HorizontalDivider(color = BroTalkColors.Border, modifier = Modifier.padding(vertical = 8.dp))
+                TextButton(onClick={mode="reset"}, modifier=Modifier.fillMaxWidth().heightIn(min=48.dp)){Text("Forgot password?")}
+                TextButton(onClick={mode="bootstrap";username="FakeAbid"}, modifier=Modifier.fillMaxWidth().heightIn(min=48.dp), colors=ButtonDefaults.textButtonColors(contentColor=BroTalkColors.Secondary)){Text("Owner setup")}
+            }
+        }
     }
 }
 @OptIn(ExperimentalMaterial3Api::class)
@@ -167,45 +185,96 @@ class MainActivity : ComponentActivity() {
     val keyboard=LocalSoftwareKeyboardController.current
     LaunchedEffect(call?.text("id"),callExpanded) { if(callExpanded) { keyboard?.hide();modal="" } }
     BackHandler(peer!=null&&!callExpanded){peer=null}
-    Scaffold(snackbarHost={SnackbarHost(snackbar)},containerColor=Background,contentWindowInsets=WindowInsets.safeDrawing,topBar={if(signedIn&&!callExpanded)TopAppBar(title={Text(if(peer!=null)selected?.text("username")?:"Conversation" else "BroTalk",fontWeight=FontWeight.Bold)},navigationIcon={if(peer!=null)ActionIcon("Back",Icons.AutoMirrored.Filled.ArrowBack){peer=null}},colors=TopAppBarDefaults.topAppBarColors(containerColor=Panel),actions={
+    Scaffold(snackbarHost={SnackbarHost(snackbar)},containerColor=Background,contentWindowInsets=WindowInsets.safeDrawing,topBar={if(signedIn&&!callExpanded)TopAppBar(title={Text(if(peer!=null)selected?.text("username")?:"Conversation" else "BroTalk",style=MaterialTheme.typography.titleLarge,maxLines=1,overflow=TextOverflow.Ellipsis)},navigationIcon={if(peer!=null)ActionIcon("Back",Icons.AutoMirrored.Filled.ArrowBack){peer=null}},colors=TopAppBarDefaults.topAppBarColors(containerColor=Panel),actions={
         if(peer!=null){if(call==null){ActionIcon("Voice call",Icons.Default.Call){pendingCall=peer!! to "voice";permissions.launch(arrayOf(Manifest.permission.RECORD_AUDIO))};ActionIcon("Video call",Icons.Default.Videocam){pendingCall=peer!! to "video";permissions.launch(arrayOf(Manifest.permission.RECORD_AUDIO,Manifest.permission.CAMERA))}};ActionIcon("Block",Icons.Default.Block){modal="block"}}
         else {ActionIcon("Add friend",Icons.Default.PersonAdd){modal="add";search="";lookup=null};if(me?.optBoolean("owner")==true)ActionIcon("Owner",Icons.Default.Shield){run {users=(Api.call("owner_users") as JSONArray).objects();invites=(Api.call("owner_invites") as JSONArray).objects();generated="";modal="owner"}};ActionIcon("Settings",Icons.Default.Settings){modal="settings"}}
     })}){padding->
         if(!signedIn){AuthScreen({signedIn=true},{error=it});return@Scaffold}
         Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).then(if(callExpanded)Modifier else Modifier.imePadding())){
-            if(reconnecting)Text("Reconnecting…",color=Color(0xffffd180),modifier=Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=4.dp))
+            if(reconnecting)Text("Reconnecting…",color=BroTalkColors.Secondary,style=MaterialTheme.typography.bodySmall,modifier=Modifier.fillMaxWidth().background(BroTalkColors.Raised).padding(horizontal=16.dp,vertical=8.dp))
             // Keep the same call host mounted while switching between video and chat.
             if(call!=null)key(call.text("id")){CallHost(call,me?.text("id")?:Api.me,people,activity,expandedCall,{expandedCall=it},{foregroundSync?.requestSnapshot()},{error=it})}
             if(!callExpanded){
             if(peer!=null){
                 val listState=rememberLazyListState();LaunchedEffect(messages.lastOrNull()?.text("id")){if(messages.isNotEmpty())listState.animateScrollToItem(messages.size)}
                 LazyColumn(Modifier.weight(1f).fillMaxWidth(),state=listState,contentPadding=PaddingValues(horizontal=16.dp,vertical=20.dp)){
-                    item {if(more&&messages.isNotEmpty())TextButton(onClick={val first=messages.first();val selectedPeer=peer;val revision=Api.sessionRevision;run {val older=(Api.call("messages",obj("peer" to selectedPeer,"before" to first.text("created_at"),"before_id" to first.text("id"))) as JSONArray).objects();if(peer==selectedPeer&&Api.sessionRevision==revision&&Api.session!=null){messages=(older+messages).distinctBy{it.text("id")};more=older.size==50}}}){Text("Load earlier messages")};Text(selected?.text("username")?:"Conversation",fontSize=27.sp,fontWeight=FontWeight.Bold);Text("Your private conversation",color=Color.Gray,modifier=Modifier.padding(top=7.dp,bottom=25.dp))}
+                    item {
+                        if(more&&messages.isNotEmpty())TextButton(onClick={val first=messages.first();val selectedPeer=peer;val revision=Api.sessionRevision;run {val older=(Api.call("messages",obj("peer" to selectedPeer,"before" to first.text("created_at"),"before_id" to first.text("id"))) as JSONArray).objects();if(peer==selectedPeer&&Api.sessionRevision==revision&&Api.session!=null){messages=(older+messages).distinctBy{it.text("id")};more=older.size==50}}}){Text("Earlier messages")}
+                        Avatar(selected?.text("username") ?: "Friend", 64)
+                        Text(selected?.text("username")?:"Conversation",style=MaterialTheme.typography.headlineSmall,modifier=Modifier.padding(top=16.dp))
+                        Text("Messages between you and ${selected?.text("username") ?: "your friend"}",color=BroTalkColors.Secondary,style=MaterialTheme.typography.bodyMedium,modifier=Modifier.padding(top=8.dp,bottom=24.dp))
+                    }
                     items(messages,key={it.text("id")}){message->
                         val name=if(message.text("sender")==Api.me)me?.text("username")?:"You" else selected?.text("username")?:"Friend"
-                        Row(Modifier.fillMaxWidth().padding(vertical=9.dp),horizontalArrangement=Arrangement.spacedBy(11.dp)){Avatar(name,34);Column(Modifier.weight(1f)){Row(verticalAlignment=Alignment.CenterVertically){Text(name,fontWeight=FontWeight.SemiBold,fontSize=13.sp);Spacer(Modifier.width(9.dp));Text(runCatching {Instant.parse(message.text("created_at")).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("HH:mm"))}.getOrDefault(""),fontSize=10.sp,color=Color.Gray)};Text(message.text("body"),fontSize=14.sp,modifier=Modifier.padding(top=4.dp))}}
+                        Row(Modifier.fillMaxWidth().padding(vertical=8.dp),horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                            Avatar(name, 32)
+                            Column(Modifier.weight(1f)) {
+                                Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                                    Text(name,style=MaterialTheme.typography.titleSmall,modifier=Modifier.weight(1f,false),maxLines=1,overflow=TextOverflow.Ellipsis)
+                                    Text(runCatching {Instant.parse(message.text("created_at")).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("HH:mm"))}.getOrDefault(""),style=MaterialTheme.typography.bodySmall.copy(fontFeatureSettings="tnum"),color=BroTalkColors.Muted)
+                                }
+                                Text(message.text("body"),style=MaterialTheme.typography.bodyLarge,modifier=Modifier.padding(top=4.dp))
+                            }
+                        }
                     }
                 }
-                if(selected?.text("typing_peer")==Api.me&&runCatching {Instant.parse(selected.text("typing_at")).toEpochMilli()>System.currentTimeMillis()-6000}.getOrDefault(false))Text("${selected.text("username")} is typing…",fontSize=11.sp,color=Color.Gray,modifier=Modifier.padding(horizontal=16.dp))
+                if(selected?.text("typing_peer")==Api.me&&runCatching {Instant.parse(selected.text("typing_at")).toEpochMilli()>System.currentTimeMillis()-6000}.getOrDefault(false))Text("${selected.text("username")} is typing…",style=MaterialTheme.typography.bodySmall,color=BroTalkColors.Muted,modifier=Modifier.padding(horizontal=16.dp,vertical=4.dp))
                 var lastTyping by remember {mutableLongStateOf(0)}
-                Row(Modifier.padding(12.dp).fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){OutlinedTextField(draft,{draft=it.take(4000);if(System.currentTimeMillis()-lastTyping>3000){lastTyping=System.currentTimeMillis();run {Api.call("typing",obj("peer" to peer))}}},placeholder={Text("Message ${selected?.text("username")?:"friend"}")},modifier=Modifier.weight(1f),maxLines=5);ActionIcon("Send",Icons.AutoMirrored.Filled.Send){if(draft.isNotBlank()){val value=draft;val target=peer;draft="";run {try {Api.call("send",obj("peer" to target,"id" to UUID.randomUUID().toString(),"body" to value));refresh()}catch(e:Exception){draft=value;throw e}}}}}
+                HorizontalDivider(color=BroTalkColors.Border)
+                Row(Modifier.fillMaxWidth().background(Panel).padding(12.dp),verticalAlignment=Alignment.Bottom,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(draft,{draft=it.take(4000);if(System.currentTimeMillis()-lastTyping>3000){lastTyping=System.currentTimeMillis();run {Api.call("typing",obj("peer" to peer))}}},placeholder={Text("Message ${selected?.text("username")?:"friend"}")},modifier=Modifier.weight(1f),maxLines=5)
+                    FilledIconButton(
+                        onClick={if(draft.isNotBlank()){val value=draft;val target=peer;draft="";run {try {Api.call("send",obj("peer" to target,"id" to UUID.randomUUID().toString(),"body" to value));refresh()}catch(e:Exception){draft=value;throw e}}}},
+                        enabled=draft.isNotBlank(),
+                        modifier=Modifier.size(56.dp),
+                        shape=MaterialTheme.shapes.small,
+                    ) { Icon(Icons.AutoMirrored.Filled.Send,"Send message",modifier=Modifier.size(24.dp)) }
+                }
             }else{
-                Row(Modifier.padding(horizontal=16.dp,vertical=12.dp),horizontalArrangement=Arrangement.spacedBy(10.dp)){FilterChip(!pending,{pending=false},label={Text("Friends")});FilterChip(pending,{pending=true},label={Text("Requests")})}
+                Row(Modifier.padding(horizontal=16.dp,vertical=8.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                    FilterChip(!pending,{pending=false},label={Text("Friends")},modifier=Modifier.heightIn(min=48.dp))
+                    FilterChip(pending,{pending=true},label={Text("Requests")},modifier=Modifier.heightIn(min=48.dp))
+                }
                 val visible=friends.filter {it.text("status")==if(pending)"pending" else "accepted"}
-                if(visible.isEmpty()){Column(Modifier.weight(1f).fillMaxWidth(),verticalArrangement=Arrangement.Center,horizontalAlignment=Alignment.CenterHorizontally){Icon(Icons.Default.PeopleOutline,null,Modifier.size(72.dp),tint=Color(0xff747f9d));Text(if(pending)"No friend requests" else "A place for your people",fontSize=22.sp,modifier=Modifier.padding(top=22.dp));Text("Add a friend using their username.",color=Color.Gray,modifier=Modifier.padding(12.dp));Button(onClick={modal="add";search=""}){Text("Add a friend")}}}
-                else LazyColumn(Modifier.weight(1f),contentPadding=PaddingValues(horizontal=16.dp)){items(visible,key={it.text("id")}){f->val other=if(f.text("requester")==Api.me)f.text("recipient")else f.text("requester");val p=people.find {it.text("id")==other};val name=p?.text("username")?:"Friend";Row(Modifier.fillMaxWidth().clickable(enabled=!pending){peer=other}.padding(vertical=13.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){Avatar(name);Column(Modifier.weight(1f)){Text(name,fontWeight=FontWeight.SemiBold);val online=runCatching{Instant.parse(p?.text("last_seen")).toEpochMilli()>System.currentTimeMillis()-90000}.getOrDefault(false);Text(if(pending)if(f.text("recipient")==Api.me)"Incoming request"else"Request sent"else if(online)"Online" else "Offline",color=Color.Gray,fontSize=12.sp)};if(pending){if(f.text("recipient")==Api.me)ActionIcon("Accept",Icons.Default.Check){run {Api.call("accept",obj("id" to f.text("id")));refresh()}};ActionIcon("Dismiss",Icons.Default.Close){run {Api.call("remove",obj("id" to f.text("id")));refresh()}}}else{ActionIcon("Message",Icons.Default.ChatBubbleOutline){peer=other}}};HorizontalDivider(color=Color(0xff373a42))}}
+                if(visible.isEmpty()) {
+                    Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp),verticalArrangement=Arrangement.Center,horizontalAlignment=Alignment.CenterHorizontally) {
+                        Icon(painterResource(R.drawable.ic_brotalk),null,tint=Color.Unspecified,modifier=Modifier.size(64.dp))
+                        Text(if(pending)"No friend requests" else "Start with a friend",style=MaterialTheme.typography.headlineSmall,modifier=Modifier.padding(top=24.dp))
+                        Text(if(pending)"Your sent and received requests appear here" else "Find someone by username to start a conversation",color=BroTalkColors.Secondary,style=MaterialTheme.typography.bodyMedium,textAlign=androidx.compose.ui.text.style.TextAlign.Center,modifier=Modifier.padding(top=8.dp,bottom=24.dp))
+                        Button(onClick={modal="add";search=""},shape=MaterialTheme.shapes.small,modifier=Modifier.heightIn(min=48.dp)){Text("Add a friend")}
+                    }
+                } else LazyColumn(Modifier.weight(1f),contentPadding=PaddingValues(horizontal=16.dp)) {
+                    items(visible,key={it.text("id")}) { f ->
+                        val other=if(f.text("requester")==Api.me)f.text("recipient")else f.text("requester")
+                        val p=people.find {it.text("id")==other}
+                        val name=p?.text("username")?:"Friend"
+                        Row(Modifier.fillMaxWidth().clickable(enabled=!pending){peer=other}.padding(vertical=12.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                            Avatar(name)
+                            Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                                Text(name,style=MaterialTheme.typography.titleMedium,maxLines=1,overflow=TextOverflow.Ellipsis)
+                                val online=runCatching{Instant.parse(p?.text("last_seen")).toEpochMilli()>System.currentTimeMillis()-90000}.getOrDefault(false)
+                                Text(if(pending)if(f.text("recipient")==Api.me)"Incoming request"else"Request sent"else if(online)"Online" else "Offline",color=if(!pending&&online)BroTalkColors.Positive else BroTalkColors.Muted,style=MaterialTheme.typography.bodySmall)
+                            }
+                            if(pending) {
+                                if(f.text("recipient")==Api.me)ActionIcon("Accept request",Icons.Default.Check){run {Api.call("accept",obj("id" to f.text("id")));refresh()}}
+                                ActionIcon("Dismiss request",Icons.Default.Close){run {Api.call("remove",obj("id" to f.text("id")));refresh()}}
+                            } else ActionIcon("Message",Icons.Default.ChatBubbleOutline){peer=other}
+                        }
+                        HorizontalDivider(color=BroTalkColors.Border)
+                    }
+                }
             }
             }
         }
     }
-    if(modal=="add")AlertDialog(onDismissRequest={modal=""},title={Text("Add a friend")},text={Column{Text("Enter their exact username.");OutlinedTextField(search,{search=it.take(24);lookup=null},label={Text("Username")},singleLine=true,modifier=Modifier.padding(top=16.dp));lookup?.let{Text("Found ${it.text("username")}",modifier=Modifier.padding(top=12.dp))}}},confirmButton={TextButton(onClick={run {if(lookup==null){val result=Api.call("lookup",obj("username" to search));if(result===JSONObject.NULL)error="Username not found"else lookup=result as JSONObject}else{Api.call("request",obj("peer" to lookup!!.text("id")));modal="";pending=true;refresh()}}}){Text(if(lookup==null)"Find friend"else"Send request")}},dismissButton={TextButton(onClick={modal=""}){Text("Cancel")}})
+    if(modal=="add")AlertDialog(onDismissRequest={modal=""},title={Text("Add a friend")},text={Column(Modifier.verticalScroll(rememberScrollState())){Text("Find a friend by their exact username",color=BroTalkColors.Secondary);OutlinedTextField(search,{search=it.take(24);lookup=null},label={Text("Username")},singleLine=true,modifier=Modifier.fillMaxWidth().padding(top=16.dp));lookup?.let{Row(Modifier.padding(top=16.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){Avatar(it.text("username"));Text(it.text("username"),style=MaterialTheme.typography.titleMedium)}}}},confirmButton={TextButton(onClick={run {if(lookup==null){val result=Api.call("lookup",obj("username" to search));if(result===JSONObject.NULL)error="Username not found"else lookup=result as JSONObject}else{Api.call("request",obj("peer" to lookup!!.text("id")));modal="";pending=true;refresh()}}}){Text(if(lookup==null)"Find friend"else"Send request")}},dismissButton={TextButton(onClick={modal=""}){Text("Cancel")}})
     if(modal=="block")AlertDialog(onDismissRequest={modal=""},title={Text("Block ${selected?.text("username")}? ")},text={Text("This ends your calls and removes the friendship.")},confirmButton={TextButton(onClick={run {Api.call("block",obj("peer" to peer));peer=null;modal="";refresh()}}){Text("Block")}},dismissButton={TextButton(onClick={modal=""}){Text("Cancel")}})
-    if(modal=="owner")AlertDialog(onDismissRequest={modal=""},title={Text("Owner controls")},text={LazyColumn(Modifier.heightIn(max=450.dp)){
-        item{Button(onClick={run {generated=(Api.call("owner_invite") as JSONObject).text("code");invites=(Api.call("owner_invites")as JSONArray).objects()}}){Text("Create invitation · 7 days")};if(generated.isNotEmpty()){Text(generated,fontSize=12.sp,modifier=Modifier.padding(vertical=15.dp));TextButton(onClick={clipboard.setText(AnnotatedString(generated))}){Text("Copy code")}}}
-        item{Text("Invitations",fontWeight=FontWeight.Bold,modifier=Modifier.padding(vertical=10.dp))}
-        items(invites){i->Row(verticalAlignment=Alignment.CenterVertically){Text(if(i.optBoolean("used"))"Used"else if(i.optBoolean("revoked"))"Revoked"else"Available",Modifier.weight(1f));if(!i.optBoolean("used")&&!i.optBoolean("revoked"))TextButton(onClick={run {Api.call("owner_revoke",obj("hash" to i.text("id")));invites=(Api.call("owner_invites")as JSONArray).objects()}}){Text("Revoke")}}}
-        item{Text("Accounts",fontWeight=FontWeight.Bold,modifier=Modifier.padding(vertical=10.dp))}
-        items(users){u->Column{Text(u.text("username"),fontWeight=FontWeight.SemiBold);if(u.text("id")!=Api.me)Row{TextButton(onClick={run {generated=(Api.call("owner_reset",obj("peer" to u.text("id")))as JSONObject).text("code")}}){Text("Reset code")};TextButton(onClick={run {Api.call("owner_disable",obj("peer" to u.text("id"),"disabled" to !u.optBoolean("disabled")));users=(Api.call("owner_users")as JSONArray).objects()}}){Text(if(u.optBoolean("disabled"))"Enable"else"Disable")}}}}
+    if(modal=="owner")AlertDialog(onDismissRequest={modal=""},title={Text("Owner controls")},text={LazyColumn(Modifier.heightIn(max=448.dp)){
+        item{Button(onClick={run {generated=(Api.call("owner_invite") as JSONObject).text("code");invites=(Api.call("owner_invites")as JSONArray).objects()}},shape=MaterialTheme.shapes.small,modifier=Modifier.fillMaxWidth().heightIn(min=48.dp)){Text("Create invitation")};Text("Invitations expire after 7 days",color=BroTalkColors.Muted,style=MaterialTheme.typography.bodySmall,modifier=Modifier.padding(top=8.dp));if(generated.isNotEmpty()){Surface(color=BroTalkColors.Raised,shape=MaterialTheme.shapes.medium,modifier=Modifier.fillMaxWidth().padding(top=16.dp)){Column(Modifier.padding(16.dp)){Text(generated,style=MaterialTheme.typography.bodySmall.copy(fontFamily=androidx.compose.ui.text.font.FontFamily.Monospace));TextButton(onClick={clipboard.setText(AnnotatedString(generated))}){Text("Copy code")}}}}}
+        item{Text("Invitations",style=MaterialTheme.typography.titleMedium,modifier=Modifier.padding(top=24.dp,bottom=8.dp))}
+        items(invites){i->Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){Text(if(i.optBoolean("used"))"Used"else if(i.optBoolean("revoked"))"Revoked"else"Available",Modifier.weight(1f),color=BroTalkColors.Secondary);if(!i.optBoolean("used")&&!i.optBoolean("revoked"))TextButton(onClick={run {Api.call("owner_revoke",obj("hash" to i.text("id")));invites=(Api.call("owner_invites")as JSONArray).objects()}}){Text("Revoke")}}}
+        item{HorizontalDivider(color=BroTalkColors.Border,modifier=Modifier.padding(top=16.dp));Text("Accounts",style=MaterialTheme.typography.titleMedium,modifier=Modifier.padding(top=24.dp,bottom=8.dp))}
+        items(users){u->Column(Modifier.padding(vertical=8.dp)){Text(u.text("username"),style=MaterialTheme.typography.titleSmall);if(u.text("id")!=Api.me)Column{TextButton(onClick={run {generated=(Api.call("owner_reset",obj("peer" to u.text("id")))as JSONObject).text("code")}}){Text("Reset code")};TextButton(onClick={run {Api.call("owner_disable",obj("peer" to u.text("id"),"disabled" to !u.optBoolean("disabled")));users=(Api.call("owner_users")as JSONArray).objects()}}){Text(if(u.optBoolean("disabled"))"Enable account"else"Disable account")}}}}
     }},confirmButton={TextButton(onClick={modal=""}){Text("Done")}})
     if(modal=="settings"){
         var old by remember {mutableStateOf("")};var new by remember {mutableStateOf("")}
@@ -215,18 +284,25 @@ class MainActivity : ComponentActivity() {
             text={
                 LazyColumn {
                     item {
-                        Text("Signed in as ${me?.text("username")}")
-                        Text("Change password",fontWeight=FontWeight.Bold,modifier=Modifier.padding(top=20.dp))
-                        OutlinedTextField(old,{old=it},label={Text("Current password")},visualTransformation=PasswordVisualTransformation())
-                        OutlinedTextField(new,{new=it},label={Text("New password")},visualTransformation=PasswordVisualTransformation())
+                        Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                            Avatar(me?.text("username") ?: "You")
+                            Column {
+                                Text(me?.text("username") ?: "You",style=MaterialTheme.typography.titleMedium)
+                                Text("Signed in",style=MaterialTheme.typography.bodySmall,color=BroTalkColors.Muted)
+                            }
+                        }
+                        Text("Change password",style=MaterialTheme.typography.titleMedium,modifier=Modifier.padding(top=24.dp,bottom=8.dp))
+                        OutlinedTextField(old,{old=it},label={Text("Current password")},visualTransformation=PasswordVisualTransformation(),keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password),modifier=Modifier.fillMaxWidth())
+                        OutlinedTextField(new,{new=it},label={Text("New password")},visualTransformation=PasswordVisualTransformation(),keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password),modifier=Modifier.fillMaxWidth().padding(top=12.dp))
                         TextButton(onClick={run {Api.call("password",obj("current_password" to old,"password" to new));modal=""}}) {
                             Text("Change password")
                         }
-                        Text("Blocked users",fontWeight=FontWeight.Bold,modifier=Modifier.padding(top=16.dp))
+                        HorizontalDivider(color=BroTalkColors.Border,modifier=Modifier.padding(top=16.dp))
+                        Text("Blocked users",style=MaterialTheme.typography.titleMedium,modifier=Modifier.padding(top=24.dp,bottom=8.dp))
                     }
                     val blocks=snapshot?.optJSONArray("blocks")?:JSONArray()
                     items((0 until blocks.length()).map {blocks.getString(it)}) { id ->
-                        Row(verticalAlignment=Alignment.CenterVertically) {
+                        Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically) {
                             Text(people.find {it.text("id")==id}?.text("username")?:id.take(8),Modifier.weight(1f))
                             TextButton(onClick={run {Api.call("unblock",obj("peer" to id));refresh()}}) {
                                 Text("Unblock")
@@ -234,11 +310,14 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     item {
+                        if(blocks.length()==0)Text("No blocked users",color=BroTalkColors.Muted,style=MaterialTheme.typography.bodyMedium)
+                        HorizontalDivider(color=BroTalkColors.Border,modifier=Modifier.padding(top=24.dp,bottom=8.dp))
                         TextButton(onClick={run {CallEngine.current?.stop();Api.logout();signedIn=false;snapshot=null;peer=null;modal=""}}) {
                             Icon(Icons.AutoMirrored.Filled.ExitToApp,null)
-                            Text(" Log out")
+                            Spacer(Modifier.width(8.dp))
+                            Text("Log out")
                         }
-                        Text("BroTalk ${BuildConfig.VERSION_NAME}",fontSize=11.sp,color=Color.Gray)
+                        Text("BroTalk ${BuildConfig.VERSION_NAME}",style=MaterialTheme.typography.bodySmall,color=BroTalkColors.Muted,modifier=Modifier.padding(top=8.dp))
                     }
                 }
             },

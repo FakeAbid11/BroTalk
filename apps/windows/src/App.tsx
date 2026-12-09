@@ -27,7 +27,6 @@ import {
   Ban,
   Copy,
   Headphones,
-  ChevronDown,
 } from "lucide-react";
 import { isTauri } from "@tauri-apps/api/core";
 import {
@@ -50,12 +49,25 @@ import {
 } from "./api";
 import { CallMedia, type MediaState } from "./media";
 
+function BrandMark({ size = 40 }: { size?: number }) {
+  return (
+    <svg className="brand-mark" width={size} height={size} viewBox="0 0 1024 1024" aria-hidden="true">
+      <rect width="1024" height="1024" rx="240" fill="#24262b" />
+      <path d="M264 260h496a76 76 0 0 1 76 76v300a76 76 0 0 1-76 76H468L288 836V712h-24a76 76 0 0 1-76-76V336a76 76 0 0 1 76-76Z" fill="#8492ee" />
+      <rect x="318" y="398" width="388" height="48" rx="24" fill="#24262b" />
+      <rect x="318" y="518" width="270" height="48" rx="24" fill="#24262b" />
+    </svg>
+  );
+}
+
 function Avatar({ name, small = false }: { name: string; small?: boolean }) {
   return (
     <span
       className={`avatar ${small ? "small" : ""}`}
       style={{
-        background: `hsl(${[...name].reduce((n, c) => n + c.charCodeAt(0) * 13, 0) % 360} 20% 34%)`,
+        background: ["#45495e", "#3d514b", "#57494b", "#504b3e"][
+          name.split("").reduce((sum, character) => sum + character.charCodeAt(0), 0) % 4
+        ],
       }}
     >
       {name.slice(0, 2).toUpperCase()}
@@ -67,17 +79,20 @@ function IconButton({
   children,
   onClick,
   danger = false,
+  pressed,
 }: {
   title: string;
   children: ReactNode;
   onClick: () => void;
   danger?: boolean;
+  pressed?: boolean;
 }) {
   return (
     <button
       className={`icon-button ${danger ? "danger" : ""}`}
       title={title}
       aria-label={title}
+      aria-pressed={pressed}
       onClick={onClick}
     >
       {children}
@@ -140,13 +155,13 @@ function Auth({ onLogin }: { onLogin: () => void }) {
     <div className="auth-page">
       <div className="auth-intro">
         <div className="brand">
-          <MessageCircle size={30} />
+          <BrandMark />
           <strong>BroTalk</strong>
         </div>
         <h1>
-          Your people.
+          Your people
           <br />
-          One conversation away.
+          One conversation away
         </h1>
         <p>
           A quiet place for your friends. Chat, call, and share what’s on your
@@ -159,7 +174,7 @@ function Auth({ onLogin }: { onLogin: () => void }) {
       <section className="auth-card">
         <h2>
           {mode === "login"
-            ? "Welcome back"
+            ? "Log in to BroTalk"
             : mode === "register"
               ? "Join your friends"
               : mode === "bootstrap"
@@ -168,8 +183,12 @@ function Auth({ onLogin }: { onLogin: () => void }) {
         </h2>
         <p>
           {mode === "login"
-            ? "Make yourself at home."
-            : "Your username is all your friends need."}
+            ? "Use your username and password"
+            : mode === "register"
+              ? "Create an account with your invitation code"
+              : mode === "bootstrap"
+                ? "Use your owner setup code to get started"
+                : "Use the reset code from your account owner"}
         </p>
         <form onSubmit={submit}>
           <label>
@@ -346,7 +365,9 @@ function CallView({
         <Avatar name={name} />
         <h2>{name}</h2>
         <p>
-          {call.callee === me ? "Incoming" : "Calling"} {call.kind} call…
+          {call.callee === me
+            ? `Incoming ${call.kind} call`
+            : `${call.kind === "video" ? "Video" : "Voice"} call · Waiting for an answer`}
         </p>
         <div className="call-buttons">
           {call.callee === me && (
@@ -382,9 +403,9 @@ function CallView({
   return (
     <div className="call-panel">
       <div className="call-status">
-        <span className="status-dot" />
-        {media?.status || "Starting call…"}
-        <span>{name}</span>
+        <span className={`status-dot ${media?.status.startsWith("Connected") ? "" : "pending"}`} />
+        <span className="call-connection">{media?.status || "Starting call…"}</span>
+        <span className="call-peer">{name}</span>
       </div>
       <div
         className={`video-stage ${media?.receivingScreen ? "has-screen" : ""}`}
@@ -447,6 +468,7 @@ function CallView({
       </div>
       <div className="call-buttons">
         <IconButton
+          pressed={!!media?.muted}
           title={media?.microphone.pending
             ? (media.microphone.desiredMuted ? "Muting…" : "Unmuting…")
             : media?.muted ? "Unmute" : "Mute"}
@@ -455,6 +477,7 @@ function CallView({
           {media?.muted ? <MicOff /> : <Mic />}
         </IconButton>
         <IconButton
+          pressed={!!media?.camera}
           title={media?.camera ? "Turn camera off" : "Turn camera on"}
           onClick={() =>
             execute(() => controller.current!.enableCamera(!media?.camera))
@@ -463,6 +486,7 @@ function CallView({
           {media?.camera ? <Video /> : <VideoOff />}
         </IconButton>
         <IconButton
+          pressed={!!media?.sharing}
           title={media?.sharing ? "Stop sharing" : "Share screen"}
           onClick={() => execute(() => controller.current!.share(quality, fps))}
         >
@@ -482,12 +506,12 @@ function CallView({
           <PhoneOff />
         </IconButton>
       </div>
-      <p role="status" aria-live="polite">
+      <p className="microphone-status" role="status" aria-live="polite">
         {media?.microphone.pending
           ? (media.microphone.desiredMuted ? "Muting…" : "Unmuting…")
           : media?.muted ? "Muted" : media?.microphone.available ? "Microphone on" : "Starting microphone…"}
       </p>
-      {media?.microphone.error && <p role="alert">{media.microphone.error}</p>}
+      {media?.microphone.error && <p className="call-error" role="alert">{media.microphone.error}</p>}
       {media?.sharing && (
         <p className="sharing-label">Your screen is being shared</p>
       )}
@@ -691,16 +715,16 @@ export default function App() {
   if (!ready)
     return (
       <div className="loading">
-        <MessageCircle size={36} />
+        <BrandMark size={48} />
         <p>Opening BroTalk…</p>
       </div>
     );
   if (!signedIn) return <Auth onLogin={() => setSignedIn(true)} />;
   return (
     <div className="app-shell">
-      <nav className="rail">
+      <nav className="rail" aria-label="Main navigation">
         <div className="rail-logo" title="BroTalk">
-          <MessageCircle />
+          <BrandMark size={44} />
         </div>
         <button
           className={!selected ? "selected" : ""}
@@ -731,7 +755,6 @@ export default function App() {
       <aside className="sidebar">
         <header className="sidebar-header">
           <strong>BroTalk</strong>
-          <ChevronDown size={16} />
         </header>
         <button
           className={`friends-shortcut ${!selected ? "active" : ""}`}
@@ -784,7 +807,7 @@ export default function App() {
               );
             })}
           {!snapshot?.friends.some((f) => f.status === "accepted") && (
-            <p className="sidebar-hint">Your friends will appear here.</p>
+            <p className="sidebar-hint">Your friends will appear here</p>
           )}
         </div>
         <div className="self">
@@ -792,7 +815,7 @@ export default function App() {
           <div>
             <strong>{me?.username || "Loading…"}</strong>
             <small>
-              <span className="status-dot" />
+              <span className={`status-dot ${connection === "Connected" ? "" : "pending"}`} />
               {connection}
             </small>
           </div>
@@ -1095,15 +1118,14 @@ export default function App() {
               })}
             {!snapshot?.friends.length && (
               <div className="empty-state">
-                <div className="empty-illustration">
-                  <MessageCircle size={64} strokeWidth={1} />
-                  <Users size={40} strokeWidth={1} />
+                <div className="empty-illustration" aria-hidden="true">
+                  <BrandMark size={80} />
                 </div>
-                <h2>A place for your people</h2>
+                <h2>Your first conversation starts here</h2>
                 <p>
-                  Add your first friend by their username.
+                  Add a friend by their username
                   <br />
-                  Your conversations will live right here.
+                  Your conversations will appear here
                 </p>
                 <button className="primary" onClick={() => setModal("add")}>
                   Add a friend
@@ -1115,7 +1137,7 @@ export default function App() {
       </main>
       {modal === "add" && (
         <Modal title="Add a friend" onClose={() => setModal("")}>
-          <p>Enter your friend’s exact username.</p>
+          <p>Enter your friend’s exact username</p>
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -1233,7 +1255,7 @@ export default function App() {
             </div>
           ))}
           <p className="muted">
-            BroTalk 0.1.4 · Windows
+            BroTalk 0.1.5 · Windows
             <br />
             Calls adapt to your connection. Higher sharing quality uses more
             data and processing power.
