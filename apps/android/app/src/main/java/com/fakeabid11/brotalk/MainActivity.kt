@@ -57,6 +57,8 @@ private val Panel = BroTalkColors.Panel
 class MainActivity : ComponentActivity() {
     var deepPeer by mutableStateOf<String?>(null)
     var deepCall by mutableStateOf<String?>(null)
+    var windowFocused by mutableStateOf(false); private set
+    override fun onWindowFocusChanged(hasFocus: Boolean) {super.onWindowFocusChanged(hasFocus);windowFocused=hasFocus}
     private fun readLink(value: Intent) {
         val tagged=value.hasExtra("actor")
         val valid=!tagged || (value.getStringExtra("actor")==Api.me && value.getLongExtra("revision",-1)==Api.sessionRevision)
@@ -122,8 +124,16 @@ class MainActivity : ComponentActivity() {
     var dialogGeneration by remember { mutableLongStateOf(0) }
     var dialogJob by remember { mutableStateOf<Job?>(null) }
     var authRevision by remember { mutableLongStateOf(Api.sessionRevision) }
+    var pendingCall by remember {mutableStateOf<Triple<String,String,CallSession>?>(null)}
     fun openDialog(value: String) { dialogJob?.cancel();dialogJob=null;dialogGeneration++;modal=value;dialogError="";dialogBusy=false;searchGeneration.invalidate();if(value=="add"){search="";lookup=null} }
-    fun syncSession(){if(Api.session==null){foregroundSync?.close();CallAlerts.clear();CallRuntime.sessionEnded();Conversations.clear();signedIn=false;snapshot=null;peer=null;messages=emptyList();draft="";modal="";generated="";users=emptyList();invites=emptyList();activity.deepCall=null;openedCall=null}}
+    fun syncSession(){
+        if(Api.session==null){
+            foregroundSync?.close();CallAlerts.clear();CallRuntime.sessionEnded();Conversations.clear()
+            openDialog("");search="";lookup=null;dialogError="";pendingCall=null
+            signedIn=false;snapshot=null;peer=null;messages=emptyList();draft="";generated="";users=emptyList();invites=emptyList()
+            activity.deepCall=null;activity.deepPeer=null;openedCall=null;pending=false;reconnecting=false
+        }
+    }
     fun refresh(){foregroundSync?.requestSnapshot();foregroundSync?.requestMessages()}
     fun run(block:suspend()->Unit){val revision=Api.sessionRevision;scope.launch(ApiRevision(revision)) {try{block();syncSession()}catch(e:CancellationException){syncSession();throw e}catch(e:Exception){error=e.message?:"Operation failed";syncSession()}}}
     fun dialogRun(block:suspend()->Unit){
@@ -141,7 +151,7 @@ class MainActivity : ComponentActivity() {
             catch(failure:Exception){if(session.isCurrent())target.failed(item.id,failure.message?:"Message could not be sent");syncSession()}
         }
     }
-    var pendingCall by remember {mutableStateOf<Triple<String,String,CallSession>?>(null)}
+
     val permissions=rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()){
         val requested=pendingCall;pendingCall=null
         if(requested!=null && requested.third.isCurrent() && activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)){
@@ -229,6 +239,7 @@ class MainActivity : ComponentActivity() {
     })}){padding->
         if(!signedIn){AuthScreen({authRevision=Api.sessionRevision;signedIn=true},{error=it});return@Scaffold}
         Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).then(if(callExpanded)Modifier else Modifier.imePadding())){
+            if(CallRuntime.notice.isNotEmpty())Text(CallRuntime.notice,color=BroTalkColors.Secondary,style=MaterialTheme.typography.bodyMedium,modifier=Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=8.dp))
             if(reconnecting)Text("Reconnecting…",color=BroTalkColors.Secondary,style=MaterialTheme.typography.bodySmall,modifier=Modifier.fillMaxWidth().background(BroTalkColors.Raised).padding(horizontal=16.dp,vertical=8.dp))
             // Keep the same call host mounted while switching between video and chat.
             if(call!=null)key(call.text("id")){CallHost(call,me?.text("id")?:Api.me,people,activity,expandedCall,{expandedCall=it},{foregroundSync?.requestSnapshot()},{error=it})}
@@ -236,13 +247,13 @@ class MainActivity : ComponentActivity() {
             if(peer!=null){
                 val listState=key(account,peer){rememberLazyListState()}
                 var loadedOnce by remember(account,peer){mutableStateOf(false)}
-                LaunchedEffect(account,peer,messages.lastOrNull()?.text("id")){
+                LaunchedEffect(account,peer,messages.lastOrNull()?.text("id"),conversation.pending.size){
                     val lastVisible=listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:0
                     val nearBottom=lastVisible>=listState.layoutInfo.totalItemsCount-3
-                    if(messages.isNotEmpty()&&(!loadedOnce||nearBottom)){listState.scrollToItem(messages.size);loadedOnce=true}
+                    if((messages.isNotEmpty()||conversation.pending.isNotEmpty())&&(!loadedOnce||nearBottom)){listState.scrollToItem(messages.size+conversation.pending.size);loadedOnce=true}
                 }
-                LaunchedEffect(account,peer,modal,callExpanded,conversation){
-                    if(modal.isNotEmpty()||callExpanded)return@LaunchedEffect
+                LaunchedEffect(account,peer,modal,callExpanded,conversation,activity.windowFocused){
+                    if(modal.isNotEmpty()||callExpanded||!activity.windowFocused)return@LaunchedEffect
                     val selectedPeer=peer?:return@LaunchedEffect
                     val session=CallSession.capture()
                     activity.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED){
@@ -252,25 +263,47 @@ class MainActivity : ComponentActivity() {
                         }.collectLatest {id->
                             if(id!=null&&id!=conversation.lastRead&&session.isCurrent()&&latestModal.isEmpty()){
                                 delay(250)
-                                try {Api.callAt(session.revision,"read",obj("peer" to selectedPeer,"message_id" to id));if(session.isCurrent()){conversation.lastRead=id;foregroundSync?.requestSnapshot()}}
-                                catch(cancelled:CancellationException){throw cancelled}catch(_:Exception){}
+                                var retry=0
+                                while(currentCoroutineContext().isActive&&session.isCurrent()&&activity.windowFocused&&latestPeer==selectedPeer&&latestModal.isEmpty()&&conversation.lastRead!=id){
+                                    try {
+                                        withTimeout(10_000){Api.callAt(session.revision,"read",obj("peer" to selectedPeer,"message_id" to id))}
+                                        if(session.isCurrent()){conversation.lastRead=id;foregroundSync?.requestSnapshot()}
+                                    }catch(cancelled:CancellationException){if(cancelled !is TimeoutCancellationException)throw cancelled}
+                                    catch(_:Exception){}
+                                    if(conversation.lastRead!=id)delay(longArrayOf(1_000,3_000,10_000,30_000)[(retry++).coerceAtMost(3)])
+                                }
                             }
                         }
                     }
                 }
                 LazyColumn(Modifier.weight(1f).fillMaxWidth(),state=listState,contentPadding=PaddingValues(horizontal=16.dp,vertical=20.dp)){
                     item {
-                        if(more&&messages.isNotEmpty())TextButton(onClick={if(!conversation.historyBusy){val first=messages.first();val selectedPeer=peer;val revision=Api.sessionRevision;val target=conversation;val anchor=listState.firstVisibleItemIndex;val offset=listState.firstVisibleItemScrollOffset;target.historyBusy=true;run {try{val older=(Api.callAt(revision,"messages",obj("peer" to selectedPeer,"before" to first.text("created_at"),"before_id" to first.text("id"))) as JSONArray).objects();if(peer==selectedPeer&&Api.sessionRevision==revision&&Api.session!=null){val added=older.count {old->target.messages.value.none {it.text("id")==old.text("id")}};target.merge(older);target.more.value=older.size==50;listState.scrollToItem(anchor+added,offset)}}finally{target.historyBusy=false}}}}){Text("Earlier messages")}
-                        Avatar(selected?.text("username") ?: "Friend", 64)
+                        if(more&&messages.isNotEmpty())TextButton(onClick={
+                            if(!conversation.historyBusy){
+                                val first=messages.first();val selectedPeer=peer;val revision=Api.sessionRevision;val target=conversation
+                                val anchor=listState.firstVisibleItemIndex;val offset=listState.firstVisibleItemScrollOffset
+                                target.historyBusy=true
+                                run {
+                                    try {
+                                        val older=(Api.callAt(revision,"messages",obj("peer" to selectedPeer,"before" to first.text("created_at"),"before_id" to first.text("id"))) as JSONArray).objects()
+                                        if(peer==selectedPeer&&Api.sessionRevision==revision&&Api.session!=null){
+                                            val added=older.count {old->target.messages.value.none {it.text("id")==old.text("id")}}
+                                            target.merge(older);target.more.value=older.size==50;listState.scrollToItem(anchor+added,offset)
+                                        }
+                                    } finally {target.historyBusy=false}
+                                }
+                            }
+                        }){Text("Earlier messages")}
+                        Avatar(selected?.text("username") ?: "Friend",64)
                         Text(selected?.text("username")?:"Conversation",style=MaterialTheme.typography.headlineSmall,modifier=Modifier.padding(top=16.dp))
                         Text("Messages between you and ${selected?.text("username") ?: "your friend"}",color=BroTalkColors.Secondary,style=MaterialTheme.typography.bodyMedium,modifier=Modifier.padding(top=8.dp,bottom=24.dp))
                     }
                     items(messages,key={it.text("id")}){message->
                         val name=if(message.text("sender")==Api.me)me?.text("username")?:"You" else selected?.text("username")?:"Friend"
-                        Row(Modifier.fillMaxWidth().padding(vertical=8.dp),horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-                            Avatar(name, 32)
-                            Column(Modifier.weight(1f)) {
-                                Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                        Row(Modifier.fillMaxWidth().padding(vertical=8.dp),horizontalArrangement=Arrangement.spacedBy(12.dp)){
+                            Avatar(name,32)
+                            Column(Modifier.weight(1f)){
+                                Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
                                     Text(name,style=MaterialTheme.typography.titleSmall,modifier=Modifier.weight(1f,false),maxLines=1,overflow=TextOverflow.Ellipsis)
                                     Text(runCatching {Instant.parse(message.text("created_at")).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("HH:mm"))}.getOrDefault(""),style=MaterialTheme.typography.bodySmall.copy(fontFeatureSettings="tnum"),color=BroTalkColors.Muted)
                                 }
@@ -278,11 +311,11 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
-                }
-                conversation.pending.forEach { item ->
-                    Row(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically){
-                        Column(Modifier.weight(1f)){Text(item.body,maxLines=2,overflow=TextOverflow.Ellipsis);Text(if(item.sending)"Sending…" else item.error,color=if(item.sending)BroTalkColors.Muted else BroTalkColors.Danger,style=MaterialTheme.typography.bodySmall)}
-                        if(!item.sending)TextButton(onClick={val selectedPeer=peer;conversation.retry(item.id)?.let {if(selectedPeer!=null)sendMessage(conversation,selectedPeer,it)}}){Text("Retry")}
+                    items(conversation.pending,key={"pending:${it.id}"}) { item ->
+                        Row(Modifier.fillMaxWidth().padding(vertical=4.dp),verticalAlignment=Alignment.CenterVertically){
+                            Column(Modifier.weight(1f)){Text(item.body,maxLines=2,overflow=TextOverflow.Ellipsis);Text(if(item.sending)"Sending…" else item.error,color=if(item.sending)BroTalkColors.Muted else BroTalkColors.Danger,style=MaterialTheme.typography.bodySmall)}
+                            if(!item.sending)TextButton(onClick={val selectedPeer=peer;conversation.retry(item.id)?.let {if(selectedPeer!=null)sendMessage(conversation,selectedPeer,it)}}){Text("Retry")}
+                        }
                     }
                 }
                 if(selected?.text("typing_peer")==Api.me&&runCatching {Instant.parse(selected.text("typing_at")).toEpochMilli()>System.currentTimeMillis()-6000}.getOrDefault(false))Text("${selected.text("username")} is typing…",style=MaterialTheme.typography.bodySmall,color=BroTalkColors.Muted,modifier=Modifier.padding(horizontal=16.dp,vertical=4.dp))

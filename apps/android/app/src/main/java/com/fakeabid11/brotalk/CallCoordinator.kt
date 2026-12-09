@@ -102,6 +102,7 @@ internal class CallCoordinator(
     }
 
     private fun apply(value: JSONObject) {
+        if(call?.text("status")=="active" && value.text("status")=="ringing") return
         if (value.text("status") !in listOf("ringing", "active")) {
             endNow(value.text("id"), notifyServer = false); return
         }
@@ -131,6 +132,7 @@ internal class CallCoordinator(
     private fun endNow(id: String, notifyServer: Boolean = true) {
         if (closed) return
         closed = true
+        if(session.isCurrent()) CallRuntime.notice = "Call ended"
         generation++
         poll?.cancel()
         // Keep a pending Start response alive long enough to clean its returned ID.
@@ -157,6 +159,7 @@ internal class CallCoordinator(
 internal object CallRuntime {
     var coordinator by mutableStateOf<CallCoordinator?>(null)
     var error by mutableStateOf("")
+    var notice by mutableStateOf("")
     val dismissed = androidx.compose.runtime.mutableStateListOf<String>()
     internal var mediaFactory: ((Context, JSONObject, CallSession) -> OwnedCallMedia)? = null
     internal var foregroundObserver: (() -> Unit)? = null
@@ -165,6 +168,7 @@ internal object CallRuntime {
     fun request(context: Context, session: CallSession, action: String, body: JSONObject) {
         if (!session.isCurrent()) return
         error = ""
+        notice = ""
         if (action == "call_start" && body.text("id").isEmpty()) body.put("id", UUID.randomUUID().toString())
         ContextCompat.startForegroundService(context, Intent(context, CallService::class.java)
             .setAction(action).putExtra("actor", session.actor).putExtra("revision", session.revision)
@@ -174,6 +178,7 @@ internal object CallRuntime {
     fun end(context: Context, id: String, session: CallSession = CallSession.capture()) {
         if (!session.isCurrent()) return
         dismissed += id
+        notice = "Call ended"
         val owned = coordinator
         if (owned != null && owned.call?.text("id") == id) owned.end(id)
         else {
@@ -182,7 +187,7 @@ internal object CallRuntime {
         }
     }
 
-    fun sessionEnded() { coordinator?.end(); dismissed.clear() }
+    fun sessionEnded() { coordinator?.end(); dismissed.clear();notice="";error="" }
     fun sessionChanged() { cleanupScope.launch { coordinator?.takeUnless { it.session.isCurrent() }?.end() } }
 
     fun marker(context: Context, session: CallSession, id: String?) {

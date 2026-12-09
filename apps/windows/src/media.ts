@@ -309,6 +309,10 @@ export class CallMedia {
           if (this.stopped) return;
           const room = new sdk.Room({ adaptiveStream: true, dynacast: true,
             reconnectPolicy: { nextRetryDelayInMs: () => null } });
+          let disconnected = false;
+          const connectedAttempt = () => {
+            if (disconnected) throw new Error("Fallback disconnected during setup");
+          };
           attemptRoom = room;
           this.room = room;
           room.on(sdk.RoomEvent.TrackSubscribed, (track, publication) => {
@@ -349,6 +353,7 @@ export class CallMedia {
             }
           });
           room.on(sdk.RoomEvent.Disconnected, () => {
+            disconnected = true;
             if (!this.stopped && this.room === room && !this.switching) {
               this.releaseRoom(room);
               void this.fallback();
@@ -359,6 +364,7 @@ export class CallMedia {
             if (this.stopped || this.room !== room) void room.disconnect(false).catch(() => {});
           }, () => {});
           await this.withDeadline(connecting, budget());
+          connectedAttempt();
           if (this.stopped || this.room !== room) {
             void room.disconnect(false).catch(() => {});
             return;
@@ -371,6 +377,7 @@ export class CallMedia {
             if (this.stopped || this.room !== room) return;
             if (this.microphoneInput) await this.publishMicrophone(room, sdk, this.microphoneInput);
           }), budget());
+          connectedAttempt();
           if (this.stopped || this.room !== room) return;
           if (this.desiredCamera && !this.local.getVideoTracks().length) {
             await this.withDeadline(this.replaceCamera(), budget());
@@ -381,8 +388,10 @@ export class CallMedia {
               await this.publishCamera(room, sdk, track, this.cameraRevision);
             }
           }), budget());
+          connectedAttempt();
           if (this.stopped) return;
           if (this.capture) await this.withDeadline(this.publishScreen(), budget());
+          connectedAttempt();
           this.status = "Connected through fallback";
           this.emit();
           return;
@@ -509,13 +518,14 @@ export class CallMedia {
   private cameraCurrent(revision: number) {
     return !this.stopped && this.desiredCamera && revision === this.cameraRevision;
   }
+  private cameraLive(track: MediaStreamTrack) { return track.readyState === "live"; }
   private async publishCamera(room: import("livekit-client").Room, sdk: LiveKitModule,
     track: MediaStreamTrack, revision: number) {
-    if (!this.cameraCurrent(revision) || this.room !== room || track.readyState === "ended") return;
+    if (!this.cameraCurrent(revision) || this.room !== room || !this.cameraLive(track)) return;
     if (this.cameraPublished.get(track) === room) return;
     try {
       await room.localParticipant.publishTrack(track, { source: sdk.Track.Source.Camera });
-      if (!this.cameraCurrent(revision) || this.room !== room || track.readyState === "ended") {
+      if (!this.cameraCurrent(revision) || this.room !== room || !this.cameraLive(track)) {
         track.stop();
         await room.localParticipant.unpublishTrack(track).catch(() => {});
         return;
@@ -534,10 +544,16 @@ export class CallMedia {
     const revision = ++this.cameraRevision, deviceId = this.cameraDevice;
     return this.cameraSerial(async () => {
       if (!this.cameraCurrent(revision)) return;
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: {
-        ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
-        width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 },
-      } });
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: {
+          ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
+          width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 },
+        } });
+      } catch (error) {
+        if (this.cameraCurrent(revision) && this.fatal(error)) this.endLocally("Camera permission was denied. Call ended.");
+        throw error;
+      }
       // Own every returned capture before the first asynchronous SDK operation.
       const track = stream.getVideoTracks()[0];
       for (const candidate of stream.getTracks()) {

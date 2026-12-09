@@ -313,7 +313,7 @@ test("hangup releases a provisional camera while old camera unpublication is pen
   try {
     await media.start();
     const room = fake.rooms[0], original = room.localParticipant.unpublishTrack;
-    t.mock.method(room.localParticipant, "unpublishTrack", async (value) => {
+    t.mock.method(room.localParticipant, "unpublishTrack", async (value: Parameters<typeof original>[0]) => {
       if (value === first) { entered(); await waiting; }
       await original(value);
     });
@@ -358,7 +358,7 @@ test("camera off during publication releases capture immediately and rejects lat
   try {
     await media.start();
     const room = fake.rooms[0], original = room.localParticipant.publishTrack;
-    t.mock.method(room.localParticipant, "publishTrack", async (value, options) => {
+    t.mock.method(room.localParticipant, "publishTrack", async (value: Parameters<typeof original>[0], options: Parameters<typeof original>[1]) => {
       if (options.source === "camera") { entered(); await waiting; }
       return original(value, options);
     });
@@ -424,6 +424,30 @@ test("permission denial ends immediately without recovery attempts", async (t) =
   await media.start();
   assert.equal(capture.mock.callCount(), 1);
   assert.equal(ended, 1);
+});
+
+test("disconnect during fallback publication retries instead of reporting a dead room as connected", { timeout: 5000 }, async (t) => {
+  const first = track("audio"), second = track("audio"), fake = fakeLiveKit();
+  let captures = 0, state!: MediaState;
+  t.mock.method(devices, "getUserMedia", async () => stream(++captures === 1 ? first : second));
+  t.mock.method(globalThis, "fetch", async () => Response.json({ url: "wss://example.invalid", token: "test" }));
+  const media = new CallMedia({ ...call, transport: "livekit" }, "me", (next) => { state = next; }, async () => fake.sdk);
+  try {
+    await media.toggleMute();
+    const starting = media.start();
+    const room = await fake.created, original = room.localParticipant.publishTrack;
+    t.mock.method(room.localParticipant, "publishTrack", async (value: Parameters<typeof original>[0], options: Parameters<typeof original>[1]) => {
+      const result = await original(value, options);
+      room.emit("disconnected");
+      return result;
+    });
+    await starting;
+    assert.equal(fake.rooms.length, 2);
+    assert.equal(first.readyState, "ended");
+    assert.equal(second.enabled, false);
+    assert.equal(state.muted, true);
+    assert.equal(state.status, "Connected through fallback");
+  } finally { media.stop(); }
 });
 
 test("screen permission completing after hang-up cannot leave capture running", async (t) => {

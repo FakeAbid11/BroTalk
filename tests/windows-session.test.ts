@@ -1,7 +1,7 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { api, authenticate, bindSessionApi, currentSession, logout, sessionRevision, setSession, SessionChangedError } from "../apps/windows/src/api.ts";
-import { endCallRemotely, newerCall } from "../apps/windows/src/call-lifecycle.ts";
+import { endCallRemotely, newerCall, reconcileCalls } from "../apps/windows/src/call-lifecycle.ts";
 import type { Call, Session } from "../packages/contracts/index.ts";
 
 const originals = ["sessionStorage", "window"].map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
@@ -112,4 +112,7 @@ test("late call creation and heartbeat responses cannot regress accepted or ende
   assert.equal(newerCall(active, ringing).status, "active");
   assert.equal(newerCall(ended, active).status, "ended");
   assert.equal(newerCall(active, ended).status, "ended");
+  assert.deepEqual(reconcileCalls([active], []), [active], "snapshot begun before creation must not hide the live call");
+  assert.deepEqual(reconcileCalls([active], [ended]), [ended], "later terminal snapshot still ends the preserved call");
+  assert.deepEqual(reconcileCalls([ended], [ringing]), [ended], "delayed creation cannot revive terminal state");
 });

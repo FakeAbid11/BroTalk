@@ -51,7 +51,7 @@ import {
 } from "./api";
 import { CallMedia, type MediaState } from "./media";
 import { Conversations } from "./conversations";
-import { endCallRemotely, newerCall } from "./call-lifecycle";
+import { endCallRemotely, newerCall, reconcileCalls } from "./call-lifecycle";
 
 function BrandMark({ size = 40 }: { size?: number }) {
   return (
@@ -113,8 +113,9 @@ function Modal({
   onClose: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const opener = useRef(document.activeElement);
   useEffect(() => {
-    const previous = document.activeElement;
+    const previous = opener.current;
     const element = dialog.current;
     element?.showModal();
     return () => {
@@ -635,7 +636,7 @@ export default function App() {
       if (!isSessionCurrent(owner)) return;
       const previousCalls = snapshotRef.current?.calls || [];
       const previouslyLive = activeCall(previousCalls) || pendingCallRef.current;
-      data.calls = data.calls.map((item) => newerCall(previousCalls.find((previous) => previous.id === item.id), item));
+      data.calls = reconcileCalls(previousCalls, data.calls);
       for (const item of data.calls) {
         if (item.status !== "ringing" && item.status !== "active") {
           endedCalls.current.add(item.id);
@@ -822,10 +823,17 @@ export default function App() {
       if (endedCalls.current.has(id)) { void endCallRemotely(saved.id, "call_end", request); return; }
       pendingCallRef.current = null;
       setPendingCall(null);
-      setSnapshot((value) => value && ({ ...value, calls: [...value.calls.filter((item) => item.id !== saved.id), newerCall(value.calls.find((item) => item.id === saved.id), saved)] }));
+      const value = snapshotRef.current;
+      if (value) {
+        const updated = { ...value, calls: [...value.calls.filter((item) => item.id !== saved.id), newerCall(value.calls.find((item) => item.id === saved.id), saved)] };
+        snapshotRef.current = updated;
+        setSnapshot(updated);
+      }
       void refresh();
     } catch (e) {
       if (!isSessionCurrent(owner)) return;
+      // A snapshot may already have confirmed creation while its response was lost.
+      if (!endedCalls.current.has(id) && snapshotRef.current?.calls.some((item) => item.id === id)) return;
       if (!endedCalls.current.has(id)) { endCall(id); setError((e as Error).message); }
       void endCallRemotely(id, "call_end", request);
     }

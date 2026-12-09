@@ -84,6 +84,7 @@ jobs:
           path: ${{ runner.temp }}/brotalk-ui-previews
           retention-days: 3
       - name: Verify database permissions and transactions
+        if: ${{ !cancelled() }}
         run: |
           psql -h localhost -U postgres -v ON_ERROR_STOP=1 -f tests/database-setup.sql
           for migration in supabase/migrations/*.sql; do
@@ -94,11 +95,12 @@ jobs:
           done
           psql -h localhost -U postgres -v ON_ERROR_STOP=1 -f tests/database.sql
       - uses: denoland/setup-deno@v2
+        if: ${{ !cancelled() }}
         with:
           deno-version: v2.x
       - run: deno check --node-modules-dir=auto --no-lock supabase/functions/api/index.ts
+        if: ${{ !cancelled() }}
   windows:
-    needs: checks
     runs-on: windows-latest
     timeout-minutes: 35
     env:
@@ -133,7 +135,7 @@ jobs:
           path: apps/windows/src-tauri/target/release/bundle/nsis/*-setup.exe
           retention-days: 3
   android:
-    needs: [checks, signing]
+    needs: signing
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
@@ -176,7 +178,6 @@ jobs:
           path: apps/android/app/build/outputs/apk/release/*.apk
           retention-days: 3
   android-instrumentation:
-    needs: checks
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     strategy:

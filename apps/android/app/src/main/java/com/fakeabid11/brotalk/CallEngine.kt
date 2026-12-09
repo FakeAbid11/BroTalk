@@ -65,6 +65,7 @@ internal class CallEngine(private val context: Context, val id: String, private 
     private var stopped by mutableStateOf(false)
     val isStopped: Boolean get() = stopped
     private var signalJob: Job? = null
+    private var startupJob: Job? = null
     private var fallbackJob: Job? = null
     var status by mutableStateOf("Connecting directly…"); private set
     internal var microphoneState by mutableStateOf(MicrophoneState.Unmuting); private set
@@ -88,11 +89,18 @@ internal class CallEngine(private val context: Context, val id: String, private 
     override fun start(initialTransport: String) {
         if(stopped)return
         current=this
-        launch {
+        startupJob=scope.launch {
+            establishCallTransport(initialTransport=="livekit", {session.isCurrent()&&!stopped}, ::connectDirect, {if(!stopped)fallback()}) {failure->
+                error=failure.message?:"Call session ended";stop();terminal(error)
+            }
+        }
+    }
+    private suspend fun connectDirect() {
+            if(!session.isCurrent()) throw CancellationException("Session changed")
+            if(ContextCompat.checkSelfPermission(context,Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED) throw SecurityException("Microphone permission was revoked")
             manager.mode=AudioManager.MODE_IN_COMMUNICATION
             @Suppress("DEPRECATION")
             manager.isSpeakerphoneOn=speaker
-            if(initialTransport=="livekit") { fallback(); return@launch }
             LiveKit.init(context)
             egl=EglBase.create()
             adm=JavaAudioDeviceModule.builder(context).setAudioBufferCallback(directAudio).createAudioDeviceModule()
@@ -126,7 +134,7 @@ internal class CallEngine(private val context: Context, val id: String, private 
             audioSource=factory!!.createAudioSource(MediaConstraints())
             audio=factory!!.createAudioTrack("microphone",audioSource)
             microphone.replace(directMicrophone(adm!!, audio!!))
-            if(stopped)return@launch
+            if(stopped)return
             // Only the offerer creates media sections. An answer must use the sections
             // created by the remote offer, otherwise local tracks remain unnegotiated.
             if(caller) {
@@ -135,7 +143,7 @@ internal class CallEngine(private val context: Context, val id: String, private 
                 transceivers += pc!!.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO,RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_RECV,listOf("screen")))
                 transceivers += pc!!.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO,RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_RECV,listOf("screen-audio")))
             }
-            if(videoCall) enableCamera(true)
+            if(camera) enableCamera(true)
             if(caller) { val offer=createSdp(true); setSdp(offer,false); signal(obj("type" to "offer","sdp" to offer.description)) }
             signalJob=scope.launch {
                 while(isActive && !stopped && transport=="direct") {
@@ -156,8 +164,6 @@ internal class CallEngine(private val context: Context, val id: String, private 
                 }
             }
             scheduleFallback(14000)
-        }
-
     }
     private fun scheduleFallback(ms: Long) { fallbackJob?.cancel(); fallbackJob=scope.launch { delay(ms); fallbackJob=null; if(!connected && !stopped) fallback() } }
     override fun update(call: JSONObject) { if(stopped)return;if(call.text("status")!="active"){stop();return};val shared=call.optBoolean(if(caller)"callee_sharing"else"caller_sharing");if(shared!=remoteSharing){remoteSharing=shared;renderVersion++};if(call.text("transport")=="livekit" && transport!="livekit" && !switching) launch { fallback() } }
@@ -196,6 +202,7 @@ internal class CallEngine(private val context: Context, val id: String, private 
     private suspend fun fallback() {
         if (switching || stopped) return
         switching = true
+        startupJob?.takeUnless {it===currentCoroutineContext()[Job]}?.cancel()
         signalJob?.cancel()
         fallbackJob?.cancel()
         fallbackJob = null
@@ -221,7 +228,10 @@ internal class CallEngine(private val context: Context, val id: String, private 
             }
         } catch (cancelled: CancellationException) {
             if (cancelled is TimeoutCancellationException) { error = "Fallback connection timed out"; stop(); terminal(error) }
-            else throw cancelled
+            else {
+                if(!session.isCurrent() && !stopped) {stop();terminal("Call session ended")}
+                throw cancelled
+            }
         } catch (failure: Exception) {
             error = failure.message ?: "Could not reconnect the call"
             stop()
@@ -413,12 +423,12 @@ internal class CallEngine(private val context: Context, val id: String, private 
         runCatching { stopScreenAudio() }
         runCatching { audio?.dispose() };audio=null
         runCatching { audioSource?.dispose() };audioSource=null
-        runCatching { cameraCapturer?.stopCapture() };cameraCapturer?.dispose();cameraCapturer=null
-        runCatching { screenCapturer?.stopCapture() };screenCapturer?.dispose();screenCapturer=null
-        cameraTrack?.dispose();cameraTrack=null;screenTrack?.dispose();screenTrack=null
-        cameraSource?.dispose();cameraSource=null;screenSource?.dispose();screenSource=null
-        cameraHelper?.dispose();cameraHelper=null;screenHelper?.dispose();screenHelper=null
-        factory?.dispose();factory=null;adm?.release();adm=null
+        runCatching { cameraCapturer?.stopCapture() };runCatching { cameraCapturer?.dispose() };cameraCapturer=null
+        runCatching { screenCapturer?.stopCapture() };runCatching { screenCapturer?.dispose() };screenCapturer=null
+        runCatching { cameraTrack?.dispose() };cameraTrack=null;runCatching { screenTrack?.dispose() };screenTrack=null
+        runCatching { cameraSource?.dispose() };cameraSource=null;runCatching { screenSource?.dispose() };screenSource=null
+        runCatching { cameraHelper?.dispose() };cameraHelper=null;runCatching { screenHelper?.dispose() };screenHelper=null
+        runCatching { factory?.dispose() };factory=null;runCatching { adm?.release() };adm=null
         sharing=false
     }
     override fun stop(){

@@ -11,6 +11,16 @@ export function newerCall(previous: Call | undefined, incoming: Call): Call {
   return previous.updated_at > incoming.updated_at ? previous : incoming;
 }
 
+export function reconcileCalls(previous: Call[], incoming: Call[]): Call[] {
+  const merged = incoming.map((call) => newerCall(previous.find((item) => item.id === call.id), call));
+  // A snapshot begun before call_start can omit a newly confirmed call. Keep
+  // it until a later snapshot supplies its terminal state (calls are retained).
+  for (const call of previous) {
+    if ((call.status === "ringing" || call.status === "active") && !merged.some((item) => item.id === call.id)) merged.push(call);
+  }
+  return merged;
+}
+
 /** Local termination happens at the caller before this bounded server cleanup. */
 export async function endCallRemotely(id: string, action = "call_end", request = bindSessionApi()) {
   const deadline = Date.now() + 10000;
