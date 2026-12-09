@@ -109,11 +109,16 @@ internal class CallCoordinator(
         }
         call = value
         if (value.text("status") == "active") {
-            if (media == null) {
-                try { media = makeMedia(value).also { it.start(value.text("transport")) } }
-                catch (error: Exception) { fail(error.message ?: "Could not open call media", value.text("id")); return }
+            try {
+                if (media == null) {
+                    // Retain ownership before startup so a partial failure is still stopped.
+                    media = makeMedia(value)
+                    media?.start(value.text("transport"))
+                }
+                media?.update(value)
+            } catch (error: Exception) {
+                fail(error.message ?: "Could not open call media", value.text("id"))
             }
-            media?.update(value)
         }
     }
 

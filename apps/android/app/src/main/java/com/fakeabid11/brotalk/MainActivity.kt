@@ -33,6 +33,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.KeyboardType
@@ -394,12 +395,14 @@ class MainActivity : ComponentActivity() {
     }},confirmButton={TextButton(onClick={openDialog("")}){Text("Done")}})
     if(modal=="settings"){
         var old by remember {mutableStateOf("")};var new by remember {mutableStateOf("")}
+        val settingsList=rememberLazyListState()
+        LaunchedEffect(dialogError){if(dialogError.isNotEmpty())settingsList.scrollToItem(1)}
         AlertDialog(
             onDismissRequest={openDialog("")},
             title={Text("Settings")},
             text={
-                LazyColumn {
-                    item {
+                LazyColumn(state=settingsList,modifier=Modifier.testTag("settings-content")) {
+                    item("profile") {
                         Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
                             Avatar(me?.text("username") ?: "You")
                             Column {
@@ -407,13 +410,25 @@ class MainActivity : ComponentActivity() {
                                 Text("Signed in",style=MaterialTheme.typography.bodySmall,color=BroTalkColors.Muted)
                             }
                         }
+                    }
+                    item("error") {
                         if(dialogError.isNotEmpty())Text(dialogError,color=BroTalkColors.Danger,modifier=Modifier.padding(top=12.dp))
+                    }
+                    item("password-heading") {
                         Text("Change password",style=MaterialTheme.typography.titleMedium,modifier=Modifier.padding(top=24.dp,bottom=8.dp))
+                    }
+                    item("current-password") {
                         OutlinedTextField(old,{old=it},label={Text("Current password")},visualTransformation=PasswordVisualTransformation(),keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password),modifier=Modifier.fillMaxWidth())
+                    }
+                    item("new-password") {
                         OutlinedTextField(new,{new=it},label={Text("New password")},visualTransformation=PasswordVisualTransformation(),keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password),modifier=Modifier.fillMaxWidth().padding(top=12.dp))
+                    }
+                    item("change-password") {
                         TextButton(enabled=!dialogBusy,onClick={dialogRun {Api.call("password",obj("current_password" to old,"password" to new));openDialog("")}}) {
                             Text("Change password")
                         }
+                    }
+                    item("blocks-heading") {
                         HorizontalDivider(color=BroTalkColors.Border,modifier=Modifier.padding(top=16.dp))
                         Text("Blocked users",style=MaterialTheme.typography.titleMedium,modifier=Modifier.padding(top=24.dp,bottom=8.dp))
                     }

@@ -169,6 +169,35 @@ class ReliabilityInstrumentedTest {
         assertEquals(0,stops.get())
     }
 
+    @Test fun partialMediaStartupFailureStopsCaptureAndClosesOwner() {
+        assertMediaFailureClosesOwner(failOnUpdate=false)
+    }
+
+    @Test fun mediaUpdateFailureStopsCaptureAndClosesOwner() {
+        assertMediaFailureClosesOwner(failOnUpdate=true)
+    }
+
+    private fun assertMediaFailureClosesOwner(failOnUpdate: Boolean) {
+        remote=call().put("caller","friend").put("callee","actor")
+        val id=remote!!.text("id")
+        onMain {CallRuntime.mediaFactory={_,_,_->object:OwnedCallMedia {
+            override fun start(transport: String) {
+                starts.incrementAndGet()
+                if(!failOnUpdate)throw IllegalStateException("Media startup failed")
+            }
+            override fun update(call: JSONObject) {
+                if(failOnUpdate)throw IllegalStateException("Media update failed")
+            }
+            override fun stop() {stops.incrementAndGet()}
+        }}}
+        scenario=ActivityScenario.launch(Intent(context,MainActivity::class.java))
+        compose.waitUntil(5_000){compose.onAllNodesWithText("Accept").fetchSemanticsNodes().isNotEmpty()}
+        compose.onNodeWithText("Accept").performClick()
+        compose.waitUntil(5_000){stops.get()==1&&CallRuntime.coordinator==null&&ended.contains(id)}
+        assertEquals(1,starts.get())
+        assertEquals(listOf(id),ended.toList())
+    }
+
     @Test fun endDuringPendingAcceptanceClosesOwnerAndDuplicateAcceptCannotCapture() {
         val answer=CompletableDeferred<Unit>()
         val returned=AtomicInteger()
@@ -270,7 +299,15 @@ class ReliabilityInstrumentedTest {
             else -> JSONObject()
         }}
         launch(peer=true)
-        compose.waitUntil(8_000){attempts.get()>=2}
+        lateinit var activity: MainActivity
+        scenario!!.onActivity {activity=it}
+        compose.waitUntil(15_000){
+            activity.windowFocused&&runCatching {compose.onNodeWithText("Read me").assertIsDisplayed()}.isSuccess
+        }
+        try {compose.waitUntil(8_000){attempts.get()>=2}}
+        catch(failure:ComposeTimeoutException){
+            throw AssertionError("Read retry did not finish: attempts=${attempts.get()}, focused=${activity.windowFocused}, requests=$requests, lastRead=${Conversations.get("actor","friend").lastRead}",failure)
+        }
         compose.onNodeWithText("Read me").assertIsDisplayed()
     }
 
@@ -376,11 +413,14 @@ class ReliabilityInstrumentedTest {
         scenario!!.recreate()
         handler={action,_->if(action=="password")throw IllegalStateException("Current password is incorrect")else snapshot()}
         compose.onNodeWithContentDescription("Settings").performClick()
-        compose.onNodeWithText("Current password").performScrollTo().performTextInput("wrong")
-        compose.onNodeWithText("New password").performScrollTo().performTextInput("NewPassword123")
-        compose.onAllNodesWithText("Change password").onLast().performScrollTo().performClick()
+        compose.onNodeWithTag("settings-content").performScrollToNode(hasText("Current password"))
+        compose.onNodeWithText("Current password").performTextInput("wrong")
+        compose.onNodeWithTag("settings-content").performScrollToNode(hasText("New password"))
+        compose.onNodeWithText("New password").performTextInput("NewPassword123")
+        compose.onNodeWithTag("settings-content").performScrollToNode(hasText("Change password") and hasClickAction())
+        compose.onNode(hasText("Change password") and hasClickAction()).performClick()
         compose.waitUntil(5_000){compose.onAllNodesWithText("Current password is incorrect").fetchSemanticsNodes().isNotEmpty()}
-        compose.onNodeWithText("Current password is incorrect").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Current password is incorrect").assertIsDisplayed()
         compose.onNodeWithText("Done").assertIsDisplayed().performClick()
     }
 }

@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type FormEvent,
@@ -778,8 +779,15 @@ export default function App() {
     void pump();
     return () => { stopped = true; abort.abort(); clearTimeout(timer); catchUp.current = () => {}; };
   }, [selected, signedIn]);
-  useEffect(() => {
-    if (followBottom.current) bottom.current?.scrollIntoView({ behavior: "instant" });
+  useLayoutEffect(() => {
+    const container = list.current;
+    if (!container) return;
+    const follow = () => { if (followBottom.current) container.scrollTop = container.scrollHeight; };
+    follow();
+    // Call panels and their status rows change the available conversation height.
+    const resize = new ResizeObserver(follow);
+    resize.observe(container);
+    return () => resize.disconnect();
   }, [selected, messages.at(-1)?.id]);
   useEffect(() => {
     const owner = sessionRevision(), account = currentSession()?.user.id, peer = selected;

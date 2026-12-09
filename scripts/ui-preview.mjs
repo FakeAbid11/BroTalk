@@ -300,6 +300,27 @@ async function cleanupMarkers(page) {
     return saved ? Array.isArray(saved) ? saved : [saved] : [];
   });
 }
+async function assertFollowingBottom(page, label) {
+  await rendered(page);
+  const gap = await page.locator(".message-list").evaluate((element) => element.scrollHeight - element.scrollTop - element.clientHeight);
+  assert.ok(Math.abs(gap) <= 1, `${label}: latest messages stay at the bottom (gap ${gap}px)`);
+}
+async function readingAnchor(page) {
+  await rendered(page);
+  return page.locator(".message-list").evaluate((element) => {
+    const top = element.getBoundingClientRect().top;
+    const message = [...element.querySelectorAll("[data-message-id]")].find((item) => item.getBoundingClientRect().bottom > top + 1);
+    return { id: message?.getAttribute("data-message-id"), offset: message ? message.getBoundingClientRect().top - top : null,
+      scrollTop: element.scrollTop, bottomGap: element.scrollHeight - element.scrollTop - element.clientHeight };
+  });
+}
+async function assertReadingAnchor(page, expected, label) {
+  const current = await readingAnchor(page);
+  assert.equal(current.id, expected.id, `${label}: same history message remains at the top`);
+  assert.ok(Math.abs(current.offset - expected.offset) <= 1, `${label}: history offset stays fixed`);
+  assert.ok(Math.abs(current.scrollTop - expected.scrollTop) <= 1, `${label}: reading position is preserved`);
+  assert.ok(current.bottomGap > 80, `${label}: history does not jump to the latest messages`);
+}
 async function startFixtureCall(page, fixture) {
   await friendConversation(page, "Nadia");
   await page.getByRole("button", { name: "Video call", exact: true }).click();
@@ -353,12 +374,41 @@ try {
     {
       const { context, page, fixture } = await openFixture(viewport, "call");
       await startFixtureCall(page, fixture);
+      await assertFollowingBottom(page, "Opening a call");
       await page.getByRole("button", { name: "Mute", exact: true }).click();
       await page.getByRole("button", { name: "Unmute", exact: true }).waitFor();
       await inViewport(page.getByRole("button", { name: "End call", exact: true }), "End call");
       await inViewport(page.locator(".composer"), "In-call message composer");
       await inViewport(page.getByLabel("Screen quality", { exact: true }), "Call options");
       await capture(page, `call-muted-${suffix}`);
+      await context.close();
+    }
+    {
+      const { context, page } = await openFixture(viewport, "history");
+      await friendConversation(page, "Nadia");
+      await page.locator('[data-message-id="30000000-0000-0000-0000-000000000075"]').waitFor();
+      await assertFollowingBottom(page, "Initial conversation");
+      await page.getByRole("button", { name: "Video call", exact: true }).click();
+      await page.getByText("Connected directly", { exact: true }).waitFor();
+      await assertFollowingBottom(page, "Opening a call with a full message history");
+      await page.getByRole("button", { name: "End call", exact: true }).click();
+      await page.locator(".call-panel").waitFor({ state: "hidden" });
+      await assertFollowingBottom(page, "Ending a call");
+      await capture(page, `call-ended-following-${suffix}`);
+
+      await page.locator(".message-list").evaluate((element) => {
+        element.scrollTop = element.scrollHeight * .25;
+        element.dispatchEvent(new Event("scroll"));
+      });
+      const anchor = await readingAnchor(page);
+      assert.ok(anchor.id && anchor.bottomGap > 80, "History fixture starts above the latest messages");
+      await page.getByRole("button", { name: "Video call", exact: true }).click();
+      await page.getByText("Connected directly", { exact: true }).waitFor();
+      await assertReadingAnchor(page, anchor, "Opening a call while reading history");
+      await page.getByRole("button", { name: "End call", exact: true }).click();
+      await page.locator(".call-panel").waitFor({ state: "hidden" });
+      await assertReadingAnchor(page, anchor, "Ending a call while reading history");
+      await capture(page, `call-ended-history-${suffix}`);
       await context.close();
     }
     {
@@ -504,6 +554,7 @@ try {
       }
       await page.locator(".call-panel").waitFor({ state: "hidden" });
       await page.getByRole("status").filter({ hasText: "Call ended" }).waitFor();
+      if (mode === "call-failure") await assertFollowingBottom(page, "Ending a call while remote cleanup fails");
       if (mode === "call-failure") assert.equal(await page.evaluate(() => window.__fixtureTracks.length > 0 && window.__fixtureTracks.every((track) => track.readyState === "ended")), true, "Ending stops local tracks before cleanup completes");
       const terminalAction = mode === "incoming" ? "call_decline" : "call_end";
       await eventually(() => fixture.requests.filter((item) => item.action === terminalAction).length === 3, "Terminal cleanup retries stay bounded");
