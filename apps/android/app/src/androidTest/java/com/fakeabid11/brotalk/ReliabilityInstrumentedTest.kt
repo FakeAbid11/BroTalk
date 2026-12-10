@@ -191,7 +191,8 @@ class ReliabilityInstrumentedTest {
         scenario=ActivityScenario.launch(Intent(context,MainActivity::class.java))
         compose.waitUntil(5_000){compose.onAllNodesWithText("Accept").fetchSemanticsNodes().isNotEmpty()}
         compose.onNodeWithText("Accept").performClick()
-        compose.waitUntil(5_000){CallRuntime.coordinator==null&&CallRuntime.error=="Call expired"}
+        compose.waitUntil(5_000){requests.contains("call_accept")}
+        compose.waitUntil(5_000){id in CallRuntime.dismissed}
         assertEquals("active",remote!!.text("status"))
         assertTrue("A rejected acceptance must not end the call accepted on another device",ended.isEmpty())
         assertFalse(CallRuntime.markers(context).all().any {it.id==id})
