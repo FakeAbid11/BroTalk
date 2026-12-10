@@ -590,6 +590,9 @@ export default function App() {
   selectedRef.current = selected;
   snapshotRef.current = snapshot;
   modalRef.current = modal;
+  const me = snapshot?.me, peer = snapshot?.people.find((person) => person.id === selected),
+    call = (snapshot ? activeCall(snapshot.calls.filter((item) => !endedCalls.current.has(item.id) && ownedCalls.current.visible(snapshot.me.id, item))) : undefined) ||
+      (pendingCall && !endedCalls.current.has(pendingCall.id) ? pendingCall : undefined);
   function setModal(value: string) {
     dialogRevision.current++;
     lookupRevision.current++;
@@ -783,12 +786,13 @@ export default function App() {
     const container = list.current;
     if (!container) return;
     const follow = () => { if (followBottom.current) container.scrollTop = container.scrollHeight; };
+    // Follow call transitions before a layout-induced scroll event can clear the user's intent.
     follow();
     // Call panels and their status rows change the available conversation height.
     const resize = new ResizeObserver(follow);
     resize.observe(container);
     return () => resize.disconnect();
-  }, [selected, messages.at(-1)?.id]);
+  }, [selected, messages.at(-1)?.id, call?.id, call?.status, callEnded]);
   useEffect(() => {
     const owner = sessionRevision(), account = currentSession()?.user.id, peer = selected;
     if (!account || !peer) return;
@@ -816,9 +820,6 @@ export default function App() {
     const frame = requestAnimationFrame(() => void mark());
     return () => { stopped = true; cancelAnimationFrame(frame); readVisible.current = () => {}; };
   }, [messages, selected, modal, signedIn]);
-  const me = snapshot?.me, peer = snapshot?.people.find((person) => person.id === selected),
-    call = (snapshot ? activeCall(snapshot.calls.filter((item) => !endedCalls.current.has(item.id) && ownedCalls.current.visible(snapshot.me.id, item))) : undefined) ||
-      (pendingCall && !endedCalls.current.has(pendingCall.id) ? pendingCall : undefined);
   const execute = (fn: () => Promise<unknown>) => {
     const owner = sessionRevision(), dialog = modalRef.current, generation = dialogRevision.current;
     if (dialog) setDialogError("");

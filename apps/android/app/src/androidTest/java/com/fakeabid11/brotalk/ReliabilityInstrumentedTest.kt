@@ -13,6 +13,7 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
+import androidx.test.uiautomator.UiDevice
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
@@ -22,6 +23,7 @@ import org.junit.*
 import org.junit.Assert.*
 import org.junit.runner.RunWith
 import java.time.Instant
+import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -51,6 +53,11 @@ class ReliabilityInstrumentedTest {
     }
 
     private fun onMain(block: () -> Unit) = InstrumentationRegistry.getInstrumentation().runOnMainSync(block)
+    private fun capture(name: String) {
+        compose.waitForIdle()
+        val directory=File(context.getExternalFilesDir(null),"screenshots").apply {mkdirs()}
+        assertTrue("Could not save $name screenshot",UiDevice.getInstance(InstrumentationRegistry.getInstrumentation()).takeScreenshot(File(directory,"$name.png")))
+    }
     private fun call(id: String = "11111111-1111-4111-8111-111111111111", status: String = "ringing") = obj(
         "id" to id, "caller" to "actor", "callee" to "friend", "status" to status,
         "kind" to "voice", "transport" to "direct", "created_at" to Instant.now().toString(),
@@ -301,8 +308,16 @@ class ReliabilityInstrumentedTest {
         launch(peer=true)
         lateinit var activity: MainActivity
         scenario!!.onActivity {activity=it}
-        compose.waitUntil(15_000){
-            activity.windowFocused&&runCatching {compose.onNodeWithText("Read me").assertIsDisplayed()}.isSuccess
+        var readiness="window focus"
+        try {
+            // API 34 can still be processing first-boot work when the first test starts.
+            compose.waitUntil(30_000){activity.windowFocused}
+            readiness="visible message"
+            compose.waitUntil(30_000){runCatching {compose.onNodeWithText("Read me").assertIsDisplayed()}.isSuccess}
+        } catch(failure:ComposeTimeoutException) {
+            runCatching {capture("read-readiness-timeout")}
+            val tree=runCatching {compose.onRoot().fetchSemanticsNode().toString()}.getOrDefault("Semantics unavailable")
+            throw AssertionError("Read readiness failed at $readiness: focused=${activity.windowFocused}, attempts=${attempts.get()}, requests=$requests\n$tree",failure)
         }
         try {compose.waitUntil(8_000){attempts.get()>=2}}
         catch(failure:ComposeTimeoutException){
@@ -328,6 +343,7 @@ class ReliabilityInstrumentedTest {
         scenario!!.recreate()
         compose.onNodeWithText("Failed message 11").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Message Bob").performClick().performTextInput("New draft")
+        capture("failed-messages-landscape-large-text")
         compose.onNodeWithContentDescription("Send message").assertIsDisplayed().assertIsEnabled()
     }
 
@@ -420,6 +436,7 @@ class ReliabilityInstrumentedTest {
         compose.onNodeWithTag("settings-content").performScrollToNode(hasText("Change password") and hasClickAction())
         compose.onNode(hasText("Change password") and hasClickAction()).performClick()
         compose.waitUntil(5_000){compose.onAllNodesWithText("Current password is incorrect").fetchSemanticsNodes().isNotEmpty()}
+        capture("password-error-landscape-large-text")
         compose.onNodeWithText("Current password is incorrect").assertIsDisplayed()
         compose.onNodeWithText("Done").assertIsDisplayed().performClick()
     }

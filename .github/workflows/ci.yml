@@ -221,7 +221,7 @@ jobs:
           emulator-boot-timeout: 360
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back none
-          script: gradle -p apps/android connectedDebugAndroidTest --no-daemon
+          script: bash scripts/android-instrumentation.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -229,4 +229,5 @@ jobs:
           path: |
             apps/android/app/build/reports/androidTests/
             apps/android/app/build/outputs/androidTest-results/
+            apps/android/app/build/reports/emulator-screenshots/
           retention-days: 3
