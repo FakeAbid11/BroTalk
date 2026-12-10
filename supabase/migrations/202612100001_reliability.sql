@@ -95,7 +95,11 @@ begin
   insert into public.calls(id,caller,callee,kind) values(coalesce(item,extensions.gen_random_uuid()),p_actor,peer,p_body->>'kind') returning * into c; return to_jsonb(c);
  elsif p_action like 'call_%' or p_action in('signal','signals') then
   select * into c from public.calls where id=item and p_actor in(caller,callee) for update;
-  if c.id is null then raise exception 'Call unavailable'; end if;
+  if c.id is null then
+   -- Ending a call is safe to retry after a lost start response or process death.
+   if p_action='call_end' and item is not null then return '{}'; end if;
+   raise exception 'Call unavailable';
+  end if;
   peer=case when c.caller=p_actor then c.callee else c.caller end;
   if p_action='call_end' then
    if c.status in('active','ringing') then update public.calls set status='ended',updated_at=now() where id=item returning * into c; end if;

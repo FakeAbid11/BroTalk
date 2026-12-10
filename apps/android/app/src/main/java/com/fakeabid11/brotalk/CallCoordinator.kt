@@ -67,10 +67,14 @@ internal class CallCoordinator(
                     }
                 }
             } catch (cancelled: CancellationException) {
-                if (cancelled is TimeoutCancellationException) enqueue { fail("The call request timed out", body.text("id")) }
-                else enqueue { if (!closed) endNow(body.text("id")) }
+                if (cancelled is TimeoutCancellationException) enqueue {
+                    fail("The call request timed out", body.text("id"), notifyServer = action != "call_accept")
+                }
+                else enqueue { if (!closed) endNow(body.text("id"), notifyServer = action != "call_accept") }
             } catch (error: Exception) {
-                enqueue { fail(error.message ?: "Call unavailable", body.text("id")) }
+                enqueue {
+                    fail(error.message ?: "Call unavailable", body.text("id"), notifyServer = action != "call_accept")
+                }
             }
         }
     }
@@ -129,11 +133,11 @@ internal class CallCoordinator(
     fun end(id: String = ownedId) = enqueue { endNow(id) }
     fun sessionEnded() = enqueue {endNow(ownedId,notifyServer=false,preserveMarker=true)}
 
-    private fun fail(message: String, id: String) {
+    private fun fail(message: String, id: String, notifyServer: Boolean = true) {
         if (closed) return
         reportError(message)
         CallAlerts.actionFailed(id)
-        endNow(id)
+        endNow(id, notifyServer = notifyServer)
     }
 
     private fun endNow(id: String, notifyServer: Boolean = true, preserveMarker: Boolean = false) {

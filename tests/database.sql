@@ -40,6 +40,7 @@ do $$ declare a uuid='00000000-0000-0000-0000-000000000001'; b uuid='00000000-00
  if public.command(a,'call_end',jsonb_build_object('id',c->>'id'))->>'status' is distinct from 'declined' then raise exception 'End replaced an existing terminal status'; end if;
  if not (public.command(a,'snapshot')->'calls' @> jsonb_build_array(jsonb_build_object('id',c->>'id','status','declined')))
  or not (public.command(b,'snapshot')->'calls' @> jsonb_build_array(jsonb_build_object('id',c->>'id','status','declined'))) then raise exception 'Declined call missing from participant snapshot'; end if;
+  if public.command(a,'call_end',jsonb_build_object('id','50000000-0000-0000-0000-000000000099')) is distinct from '{}'::jsonb then raise exception 'Ending a missing call was not idempotent'; end if;
  c=public.command(a,'call_start',jsonb_build_object('peer',b,'kind','voice'));
  perform public.command(b,'call_accept',jsonb_build_object('id',c->>'id'));
  perform public.command(b,'block',jsonb_build_object('peer',a));

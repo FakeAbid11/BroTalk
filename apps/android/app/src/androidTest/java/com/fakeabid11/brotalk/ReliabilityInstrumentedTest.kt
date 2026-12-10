@@ -179,6 +179,38 @@ class ReliabilityInstrumentedTest {
         assertEquals(0,stops.get())
     }
 
+    @Test fun competingDeviceAcceptanceDoesNotEndTheAcceptedCall() {
+        remote=call().put("caller","friend").put("callee","actor")
+        val id=remote!!.text("id")
+        handler={action,body->when(action){
+            "call_accept" -> {remote=call(id,"active").put("caller","friend").put("callee","actor");throw IllegalStateException("Call expired")}
+            "call_end" -> {ended+=body.text("id");JSONObject()}
+            "snapshot" -> snapshot()
+            else -> JSONObject()
+        }}
+        scenario=ActivityScenario.launch(Intent(context,MainActivity::class.java))
+        compose.waitUntil(5_000){compose.onAllNodesWithText("Accept").fetchSemanticsNodes().isNotEmpty()}
+        compose.onNodeWithText("Accept").performClick()
+        compose.waitUntil(5_000){CallRuntime.coordinator==null&&CallRuntime.error=="Call expired"}
+        assertEquals("active",remote!!.text("status"))
+        assertTrue("A rejected acceptance must not end the call accepted on another device",ended.isEmpty())
+        assertFalse(CallRuntime.markers(context).any {it.id==id})
+        assertEquals(0,starts.get())
+    }
+
+    @Test fun rejectedCallStartClearsItsCleanupMarker() {
+        handler={action,body->when(action){
+            "call_start" -> throw IllegalStateException("One of you is already in a call")
+            "call_end" -> {ended+=body.text("id");JSONObject()}
+            else -> snapshot()
+        }}
+        launch(peer=true)
+        compose.onNodeWithContentDescription("Voice call").performClick()
+        compose.waitUntil(5_000){CallRuntime.coordinator==null&&ended.isNotEmpty()}
+        compose.waitUntil(5_000){CallRuntime.markers(context).isEmpty()}
+        assertEquals(1,ended.size)
+    }
+
     @Test fun partialMediaStartupFailureStopsCaptureAndClosesOwner() {
         assertMediaFailureClosesOwner(failOnUpdate=false)
     }
