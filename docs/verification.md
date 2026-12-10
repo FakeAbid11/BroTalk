@@ -2,7 +2,7 @@
 
 ## v0.1.6 reliability work
 
-Implementation and CI verification are in progress on `codex/reliability-v016`. No v0.1.6 automated result is claimed until the workflows complete. The release changes and compatibility rules are recorded in [reliability-v016.md](reliability-v016.md).
+GitHub Actions [run 48492589173](https://github.com/FakeAbid11/BroTalk/actions/runs/48492589173) passed for PR #11 source commit `53ff6a0fbb001eeb26fe45f9b0fd308767c21a66`: web compilation and tests, hosted-service configuration, isolated Windows previews at 1120×760 and 760×560, database migrations and transaction tests, backend type checking, Windows Rust tests and installer packaging, and Android unit tests, lint, and signed APK packaging. Android instrumentation passed all 20 tests on both API 34 and API 35. The main-branch build and backend deployment will run after merge and are required before release publication. The release changes and compatibility rules are recorded in [reliability-v016.md](reliability-v016.md).
 
 The workflow now applies every migration in order and checks a seeded upgrade from the initial schema. JavaScript regressions cover media capture races, account changes, remote termination, and conversation state. Isolated Windows checks exercise the actual built interface at 1120×760 and 760×560. Android instrumentation uses fake network/media adapters with the real activity and foreground service on API 34 and 35.
 
