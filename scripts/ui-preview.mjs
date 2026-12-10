@@ -145,9 +145,14 @@ async function openFixture(viewport, mode = "friends") {
         return fulfill(started);
       }
       if (action === "call_accept") {
-        assert.equal((await cleanupMarkers(page)).some((marker) => marker.actor === me && marker.callId === body.id), true, "Incoming call marker is persisted before acceptance reaches the network");
         const accepted = snapshot.calls.find((item) => item.id === body.id);
         assert.ok(accepted, "Only the fixture incoming call can be accepted");
+        if (mode === "incoming-competing") {
+          accepted.status = "active";
+          accepted.updated_at = new Date().toISOString();
+          return fulfill({ error: "Call already accepted" }, 409);
+        }
+        assert.equal((await cleanupMarkers(page)).some((marker) => marker.actor === me && marker.callId === body.id), false, "An unconfirmed accept does not grant ownership");
         accepted.status = "active";
         accepted.updated_at = new Date().toISOString();
         return fulfill(accepted);
@@ -625,6 +630,34 @@ try {
       await page.getByRole("button", { name: "End call", exact: true }).click();
       await page.locator(".call-panel").waitFor({ state: "hidden" });
       await capture(page, `incoming-accepted-ended-${suffix}`);
+      await context.close();
+    }
+    {
+      const { context, page, fixture } = await openFixture(viewport, "incoming-competing");
+      await page.getByRole("button", { name: "Accept", exact: true }).click();
+      await eventually(() => fixture.replies.some((item) => item.action === "call_accept" && item.status === 409), "A competing device wins acceptance");
+      await page.locator(".call-panel").waitFor({ state: "hidden" });
+      assert.equal((await cleanupMarkers(page)).some((marker) => marker.actor === me && marker.callId === call.id), false, "Rejected acceptance never persists ownership");
+      assert.equal(fixture.requests.some((item) => item.action === "call_end" && item.body.id === call.id), false, "Rejected acceptance never ends the call accepted elsewhere");
+      assert.equal(await page.evaluate(() => window.__fixtureTracks.length), 0, "Rejected acceptance opens no media capture");
+      await capture(page, `incoming-competing-device-${suffix}`);
+      await context.close();
+    }
+    {
+      const { context, page, fixture } = await openFixture(viewport, "incoming-accept");
+      const acceptance = fixture.defer("call_accept", (body) => body.id === call.id);
+      await page.getByRole("button", { name: "Accept", exact: true }).click();
+      await eventually(() => fixture.requests.some((item) => item.action === "call_accept"), "Acceptance starts before local cancellation");
+      assert.equal((await cleanupMarkers(page)).some((marker) => marker.actor === me && marker.callId === call.id), false, "Pending acceptance is not persisted as ownership");
+      await page.getByRole("button", { name: "Decline", exact: true }).click();
+      await page.locator(".call-panel").waitFor({ state: "hidden" });
+      const accepted = { ...call, caller: friend, callee: me, status: "active", updated_at: new Date().toISOString() };
+      acceptance.release(accepted);
+      await acceptance.completed;
+      await eventually(() => fixture.requests.some((item) => item.action === "call_end" && item.body.id === call.id), "A late successful accept is ended after local cancellation");
+      assert.equal((await cleanupMarkers(page)).some((marker) => marker.actor === me && marker.callId === call.id), false, "Successful late cleanup clears its exact marker");
+      assert.equal(await page.evaluate(() => window.__fixtureTracks.length), 0, "Cancelled late acceptance does not reopen media");
+      await capture(page, `incoming-accept-cancelled-late-success-${suffix}`);
       await context.close();
     }
     {

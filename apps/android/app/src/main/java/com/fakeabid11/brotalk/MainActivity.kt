@@ -34,6 +34,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -63,8 +64,12 @@ class MainActivity : ComponentActivity() {
     var windowFocused by mutableStateOf(false); private set
     override fun onWindowFocusChanged(hasFocus: Boolean) {super.onWindowFocusChanged(hasFocus);windowFocused=hasFocus}
     private fun readLink(value: Intent) {
-        val tagged=value.hasExtra("actor")
-        val valid=!tagged || (value.getStringExtra("actor")==Api.me && value.getLongExtra("revision",-1)==Api.sessionRevision)
+        val session = Api.sessionSnapshot()
+        val valid = notificationMatchesSession(
+            value.getStringExtra("actor"), value.getLongExtra("revision", -1),
+            if (value.hasExtra("login_generation")) value.getLongExtra("login_generation", -1) else null,
+            value.hasExtra("call_id"), session.value?.optJSONObject("user")?.text("id").orEmpty(), session.versions,
+        )
         deepPeer=if(valid)value.getStringExtra("peer") else null;deepCall=if(valid)value.getStringExtra("call_id") else null
     }
     override fun onCreate(savedInstanceState: Bundle?) { super.onCreate(savedInstanceState);readLink(intent);setContent { BroTalkTheme { Surface(Modifier.fillMaxSize()) { BroTalk(this) } } } }
@@ -399,8 +404,13 @@ class MainActivity : ComponentActivity() {
         var old by remember {mutableStateOf("")};var new by remember {mutableStateOf("")}
         val settingsList=rememberLazyListState()
         val errorBringIntoView=remember { BringIntoViewRequester() }
+        val focusManager=LocalFocusManager.current
+        val keyboardController=LocalSoftwareKeyboardController.current
         LaunchedEffect(dialogError){
             if(dialogError.isNotEmpty()){
+                focusManager.clearFocus(force=true)
+                keyboardController?.hide()
+                withFrameNanos { }
                 settingsList.scrollToItem(1)
                 withFrameNanos { }
                 errorBringIntoView.bringIntoView()

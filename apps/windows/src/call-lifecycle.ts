@@ -66,6 +66,17 @@ export function reconcileCalls(previous: Call[], incoming: Call[]): Call[] {
   return merged;
 }
 
+/** An incoming-ring snapshot is not ownership; only a successful accept grants it. */
+export async function acceptOwnedCall(actor: string, callId: string, request: typeof api,
+  claim: (actor: string, callId: string) => void, cancelled: () => boolean = () => false,
+  cleanup: (actor: string, callId: string) => Promise<unknown> = async () => {}): Promise<Call> {
+  const accepted = await request<Call>("call_accept", { id: callId });
+  if (accepted.status !== "active") throw new Error("The call was not accepted.");
+  claim(actor, callId);
+  if (cancelled()) await cleanup(actor, callId);
+  return accepted;
+}
+
 /** Local termination happens at the caller before this bounded server cleanup. */
 export async function endCallRemotely(id: string, action = "call_end", request = bindSessionApi()): Promise<boolean> {
   return retryCallEnd(id, action, request, isSessionError);

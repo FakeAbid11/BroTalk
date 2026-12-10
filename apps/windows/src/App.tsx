@@ -52,7 +52,7 @@ import {
 } from "./api";
 import { CallMedia, type MediaState } from "./media";
 import { Conversations } from "./conversations";
-import { endCallRemotely, newerCall, reconcileCalls, OwnedCalls } from "./call-lifecycle";
+import { acceptOwnedCall, endCallRemotely, newerCall, reconcileCalls, OwnedCalls } from "./call-lifecycle";
 
 function BrandMark({ size = 40 }: { size?: number }) {
   return (
@@ -853,11 +853,14 @@ export default function App() {
     const key = `${owner}:${call.id}`;
     if (acceptingCalls.current.has(key)) return;
     acceptingCalls.current.add(key);
+    let confirmed = false;
     try {
-      ownedCalls.current.claim(actor, call.id);
-      const saved = await request<Call>("call_accept", { id: call.id });
+      const saved = await acceptOwnedCall(actor, call.id, request, (user, id) => {
+        confirmed = true;
+        ownedCalls.current.claim(user, id);
+      }, () => endedCalls.current.has(call.id), (user, id) => cleanupCall(user, id, "call_end", request));
       if (!isSessionCurrent(owner)) return;
-      if (endedCalls.current.has(call.id)) { void cleanupCall(actor, call.id, "call_end", request); return; }
+      if (endedCalls.current.has(call.id)) return;
       const value = snapshotRef.current;
       if (value) {
         const updated = { ...value, calls: [...value.calls.filter((item) => item.id !== saved.id), newerCall(value.calls.find((item) => item.id === saved.id), saved)] };
@@ -865,7 +868,14 @@ export default function App() {
         setSnapshot(updated);
       }
     } catch (error) {
-      if (isSessionCurrent(owner)) endCall(call.id);
+      if (isSessionCurrent(owner)) {
+        if (confirmed) {
+          // Storage failure happened only after this request won acceptance.
+          endedCalls.current.add(call.id);
+          void cleanupCall(actor, call.id, "call_end", request);
+        }
+        void refresh();
+      }
       throw error;
     } finally { acceptingCalls.current.delete(key); }
   }

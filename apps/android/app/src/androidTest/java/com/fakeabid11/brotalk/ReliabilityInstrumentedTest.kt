@@ -194,7 +194,7 @@ class ReliabilityInstrumentedTest {
         compose.waitUntil(5_000){CallRuntime.coordinator==null&&CallRuntime.error=="Call expired"}
         assertEquals("active",remote!!.text("status"))
         assertTrue("A rejected acceptance must not end the call accepted on another device",ended.isEmpty())
-        assertFalse(CallRuntime.markers(context).any {it.id==id})
+        assertFalse(CallRuntime.markers(context).all().any {it.id==id})
         assertEquals(0,starts.get())
     }
 
@@ -207,7 +207,7 @@ class ReliabilityInstrumentedTest {
         launch(peer=true)
         compose.onNodeWithContentDescription("Voice call").performClick()
         compose.waitUntil(5_000){CallRuntime.coordinator==null&&ended.isNotEmpty()}
-        compose.waitUntil(5_000){CallRuntime.markers(context).isEmpty()}
+        compose.waitUntil(5_000){CallRuntime.markers(context).all().isEmpty()}
         assertEquals(1,ended.size)
     }
 
@@ -471,7 +471,8 @@ class ReliabilityInstrumentedTest {
             @Suppress("DEPRECATION") activity.resources.updateConfiguration(configuration,activity.resources.displayMetrics)
         }
         scenario!!.recreate()
-        handler={action,_->if(action=="password")throw IllegalStateException("Current password is incorrect")else snapshot()}
+        val failPassword=CompletableDeferred<Unit>()
+        handler={action,_->if(action=="password"){failPassword.await();throw IllegalStateException("Current password is incorrect")}else snapshot()}
         compose.onNodeWithContentDescription("Settings").performClick()
         compose.onNodeWithTag("settings-content").performScrollToNode(hasText("Current password"))
         compose.onNodeWithText("Current password").performTextInput("wrong")
@@ -479,7 +480,10 @@ class ReliabilityInstrumentedTest {
         compose.onNodeWithText("New password").performTextInput("NewPassword123")
         compose.onNodeWithTag("settings-content").performScrollToNode(hasText("Change password") and hasClickAction())
         compose.onNode(hasText("Change password") and hasClickAction()).performClick()
+        compose.waitUntil(5_000){requests.contains("password")}
+        failPassword.complete(Unit)
         compose.waitUntil(5_000){compose.onAllNodesWithText("Current password is incorrect").fetchSemanticsNodes().isNotEmpty()}
+        compose.waitUntil(5_000){!UiDevice.getInstance(InstrumentationRegistry.getInstrumentation()).isKeyboardShown}
         capture("password-error-before-visibility-check")
         compose.waitUntil(5_000){runCatching {compose.onNodeWithText("Current password is incorrect").assertIsDisplayed()}.isSuccess}
         capture("password-error-landscape-large-text")

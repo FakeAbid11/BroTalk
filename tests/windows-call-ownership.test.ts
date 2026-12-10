@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { callCleanupKey, OwnedCalls } from "../apps/windows/src/call-lifecycle.ts";
+import { acceptOwnedCall, callCleanupKey, OwnedCalls } from "../apps/windows/src/call-lifecycle.ts";
 import type { Call } from "../packages/contracts/index.ts";
 
 function storage() {
@@ -38,6 +38,52 @@ test("an incoming ring can be accepted explicitly but an outgoing ring is not ad
   assert.equal(owned.visible("me", { ...incoming, status: "active" }), true);
   owned.confirmed("me", incoming.id);
   assert.equal(owned.visible("me", { ...incoming, status: "active" }), false);
+});
+
+test("a competing device's successful acceptance rejection never grants ownership or cleanup authority", async () => {
+  const disk = storage(), owned = new OwnedCalls(disk), requests: string[] = [], cleanup: string[] = [];
+  const request = (async (action: string, body: Record<string, unknown>) => {
+    requests.push(`${action}:${body.id}`);
+    if (action === "call_accept") throw new Error("Call already accepted");
+    cleanup.push(String(body.id));
+    return {};
+  }) as Parameters<typeof acceptOwnedCall>[2];
+  await assert.rejects(acceptOwnedCall("me", active.id, request, (actor, id) => owned.claim(actor, id)), /already accepted/);
+  assert.equal(owned.owns("me", active.id), false);
+  assert.deepEqual(owned.identities("me"), []);
+  assert.deepEqual(requests, [`call_accept:${active.id}`]);
+  assert.deepEqual(cleanup, [], "uncertain accept never sends call_end");
+});
+
+test("only a confirmed active response claims media ownership", async () => {
+  const owned = new OwnedCalls(storage());
+  const request = (async () => ({ ...active, status: "active" })) as Parameters<typeof acceptOwnedCall>[2];
+  const accepted = await acceptOwnedCall("me", active.id, request, (actor, id) => owned.claim(actor, id));
+  assert.equal(accepted.status, "active");
+  assert.equal(owned.owns("me", active.id), true);
+  assert.equal(owned.visible("me", accepted), true);
+});
+
+test("late confirmed acceptance after local cancellation cleans only that accepted call", async () => {
+  const disk = storage(), owned = new OwnedCalls(disk);
+  let cancelled = false;
+  let resolve!: (call: Call) => void;
+  const waiting = new Promise<Call>((done) => { resolve = done; });
+  const cleaned: string[] = [];
+  const request = (async (action: string) => {
+    if (action === "call_accept") return waiting;
+    cleaned.push("the-call-accepted-here");
+    return {};
+  }) as Parameters<typeof acceptOwnedCall>[2];
+  const accepting = acceptOwnedCall("me", "the-call-accepted-here", request,
+    (actor, id) => owned.claim(actor, id), () => cancelled,
+    async (_actor, id) => { cleaned.push(id); owned.confirmed("me", id); });
+  cancelled = true;
+  resolve({ ...active, id: "the-call-accepted-here", status: "active" });
+  await accepting;
+  assert.deepEqual(cleaned, ["the-call-accepted-here"]);
+  assert.equal(owned.owns("me", "the-call-accepted-here"), false);
+  assert.deepEqual(owned.identities("me"), []);
 });
 
 test("logout removes capture ownership while retaining only exact-id cleanup metadata", () => {

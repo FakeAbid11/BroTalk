@@ -34,7 +34,10 @@ import kotlinx.coroutines.coroutineScope
 fun obj(vararg pairs: Pair<String, Any?>) = JSONObject().apply { pairs.forEach { put(it.first, it.second ?: JSONObject.NULL) } }
 fun JSONArray.objects(): List<JSONObject> = (0 until length()).map { getJSONObject(it) }
 fun JSONObject.text(key: String) = optString(key).takeUnless { it == "null" } ?: ""
-internal data class ApiSession(val value: JSONObject?, val revision: Long)
+internal data class ApiSession(val value: JSONObject?, val versions: SessionVersions) {
+    val revision: Long get() = versions.revision
+    val loginGeneration: Long get() = versions.loginGeneration
+}
 internal class ApiRevision(val revision: Long) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<ApiRevision>
 }
@@ -44,7 +47,7 @@ object Api {
     private val http = OkHttpClient.Builder().callTimeout(30, TimeUnit.SECONDS).build()
     private val mutex = Mutex()
     private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    @Volatile private var credentials = ApiSession(null, 0)
+    @Volatile private var credentials = ApiSession(null, SessionVersions())
     val session: JSONObject? get() = credentials.value
     val sessionRevision: Long get() = credentials.revision
     internal fun sessionSnapshot(): ApiSession = credentials
@@ -54,14 +57,17 @@ object Api {
         appContext = context.applicationContext
         val key = MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build()
         preferences = EncryptedSharedPreferences.create(context, "credentials", key, EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV, EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM)
-        val revision = preferences.getLong("revision", 0) + 1
-        credentials = ApiSession(runCatching { preferences.getString("session", null)?.let(::JSONObject) }.getOrNull(), revision)
-        preferences.edit().putLong("revision", revision).commit()
+        val versions = SessionVersions(preferences.getLong("revision", 0), preferences.getLong("login_generation", 0)).restarted()
+        credentials = ApiSession(runCatching { preferences.getString("session", null)?.let(::JSONObject) }.getOrNull(), versions)
+        preferences.edit().putLong("revision", versions.revision).putLong("login_generation", versions.loginGeneration).commit()
     }
     @Synchronized private fun save(value: JSONObject?, newLogin: Boolean = false) {
         val changed = newLogin || session?.optJSONObject("user")?.text("id") != value?.optJSONObject("user")?.text("id")
-        credentials = ApiSession(value, sessionRevision + if (changed) 1 else 0)
-        preferences.edit().putString("session", value?.toString()).putLong("revision", sessionRevision).apply()
+        val versions = if (changed) credentials.versions.loginChanged() else credentials.versions
+        credentials = ApiSession(value, versions)
+        val saved = preferences.edit().putString("session", value?.toString()).putLong("revision", versions.revision).putLong("login_generation", versions.loginGeneration)
+        // Make account invalidation durable before a notification can reference it.
+        if (changed) saved.commit() else saved.apply()
         if (changed) CallRuntime.sessionChanged()
     }
     @Synchronized private fun saveIfCurrent(value: JSONObject?, revision: Long) {

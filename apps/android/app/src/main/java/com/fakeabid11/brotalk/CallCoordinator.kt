@@ -41,6 +41,7 @@ internal class CallCoordinator(
     private var poll: Job? = null
     private var operation: Job? = null
     private var generation = 0L
+    private var remoteOwned = false
     private val cleanupStarted = mutableSetOf<String>()
     private var lastHeartbeat = 0L
     private val worker = scope.launch { for (command in commands) command() }
@@ -49,17 +50,20 @@ internal class CallCoordinator(
     fun begin(action: String, body: JSONObject) = enqueue {
         if (closed || operation != null || !session.isCurrent()) return@enqueue
         val version = ++generation
-        // Acceptance already identifies the owned call, including a lost response.
+        // A caller generated this ID. An incoming call belongs here only after
+        // acceptance succeeds; another device may win the same ringing call.
         ownedId = body.text("id")
-        ownedId.takeIf(String::isNotEmpty)?.let(saveMarker)
+        remoteOwned = action == "call_start"
+        if (remoteOwned) ownedId.takeIf(String::isNotEmpty)?.let(saveMarker)
         operation = scope.launch {
             try {
                 val result = withTimeout(10_000) { request(action, body) as JSONObject }
                 enqueue {
+                    remoteOwned = true
+                    saveMarker(result.text("id"))
                     if (closed || version != generation || !session.isCurrent()) {
                         cleanup(result.text("id"))
                     } else {
-                        saveMarker(result.text("id"))
                         ownedId = result.text("id")
                         apply(result)
                         startPolling()
@@ -152,7 +156,8 @@ internal class CallCoordinator(
         call = null
         CallRuntime.dismissed += id
         CallAlerts.actionSucceeded(id)
-        if (notifyServer && id.isNotEmpty()) cleanup(id) else if (!notifyServer && !preserveMarker) saveMarker(null)
+        if (notifyServer && remoteOwned && id.isNotEmpty()) cleanup(id)
+        else if (!preserveMarker) saveMarker(null)
         finished()
     }
 

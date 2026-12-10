@@ -159,7 +159,8 @@ class PushService : FirebaseMessagingService() {
                     return@runCatching
                 }
                 if(Api.session == null || Api.me != actor || Api.sessionRevision != sessionRevision) return@runCatching
-                val open = Intent(this@PushService, MainActivity::class.java).putExtra("peer", data["peer"]).putExtra("actor",actor).putExtra("revision",sessionRevision).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                val open = Intent(this@PushService, MainActivity::class.java).putExtra("peer", data["peer"]).putExtra("actor",actor)
+                    .putExtra("revision",sessionRevision).putExtra("login_generation",session.loginGeneration).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
                 val pending = PendingIntent.getActivity(this@PushService, (data["id"] ?: "").hashCode(), open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
                 val notification = NotificationCompat.Builder(this@PushService, "messages")
                     .setSmallIcon(R.drawable.ic_brotalk).setContentTitle(data["title"] ?: "BroTalk").setContentText(data["body"] ?: "Open BroTalk")
