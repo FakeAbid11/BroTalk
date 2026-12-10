@@ -21,30 +21,54 @@ import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 import java.io.IOException
 import kotlin.coroutines.resumeWithException
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.coroutineScope
 
 fun obj(vararg pairs: Pair<String, Any?>) = JSONObject().apply { pairs.forEach { put(it.first, it.second ?: JSONObject.NULL) } }
 fun JSONArray.objects(): List<JSONObject> = (0 until length()).map { getJSONObject(it) }
 fun JSONObject.text(key: String) = optString(key).takeUnless { it == "null" } ?: ""
-internal data class ApiSession(val value: JSONObject?, val revision: Long)
+internal data class ApiSession(val value: JSONObject?, val versions: SessionVersions) {
+    val revision: Long get() = versions.revision
+    val loginGeneration: Long get() = versions.loginGeneration
+}
+internal class ApiRevision(val revision: Long) : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<ApiRevision>
+}
 object Api {
     private lateinit var preferences: android.content.SharedPreferences
+    private lateinit var appContext: Context
     private val http = OkHttpClient.Builder().callTimeout(30, TimeUnit.SECONDS).build()
     private val mutex = Mutex()
-    @Volatile private var credentials = ApiSession(null, 0)
+    private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile private var credentials = ApiSession(null, SessionVersions())
     val session: JSONObject? get() = credentials.value
     val sessionRevision: Long get() = credentials.revision
     internal fun sessionSnapshot(): ApiSession = credentials
     val me: String get() = session?.optJSONObject("user")?.text("id") ?: ""
     fun init(context: Context) {
         if (::preferences.isInitialized) return
+        appContext = context.applicationContext
         val key = MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build()
         preferences = EncryptedSharedPreferences.create(context, "credentials", key, EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV, EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM)
-        credentials = ApiSession(runCatching { preferences.getString("session", null)?.let(::JSONObject) }.getOrNull(), 0)
+        val versions = SessionVersions(preferences.getLong("revision", 0), preferences.getLong("login_generation", 0)).restarted()
+        credentials = ApiSession(runCatching { preferences.getString("session", null)?.let(::JSONObject) }.getOrNull(), versions)
+        preferences.edit().putLong("revision", versions.revision).putLong("login_generation", versions.loginGeneration).commit()
     }
     @Synchronized private fun save(value: JSONObject?, newLogin: Boolean = false) {
         val changed = newLogin || session?.optJSONObject("user")?.text("id") != value?.optJSONObject("user")?.text("id")
-        credentials = ApiSession(value, sessionRevision + if (changed) 1 else 0)
-        preferences.edit().putString("session", value?.toString()).apply()
+        val versions = if (changed) credentials.versions.loginChanged() else credentials.versions
+        credentials = ApiSession(value, versions)
+        val saved = preferences.edit().putString("session", value?.toString()).putLong("revision", versions.revision).putLong("login_generation", versions.loginGeneration)
+        // Make account invalidation durable before a notification can reference it.
+        if (changed) saved.commit() else saved.apply()
+        if (changed) CallRuntime.sessionChanged()
     }
     @Synchronized private fun saveIfCurrent(value: JSONObject?, revision: Long) {
         if (sessionRevision != revision) throw CancellationException("Session changed")
@@ -73,8 +97,19 @@ object Api {
             when { text.startsWith("[") -> JSONArray(text); text == "null" -> JSONObject.NULL; else -> JSONObject(text) }
         }
     }
-    suspend fun call(action: String, body: JSONObject = JSONObject()): Any {
-        val revision = sessionRevision
+    internal var requestOverride: (suspend (String, JSONObject, Long) -> Any)? = null
+    internal var authOverride: (suspend (String, String, String, String) -> JSONObject)? = null
+    internal fun setTestSession(value: JSONObject?) { check(BuildConfig.DEBUG); save(value, newLogin = true) }
+    suspend fun call(action: String, body: JSONObject = JSONObject()): Any =
+        callAt(currentCoroutineContext()[ApiRevision]?.revision ?: sessionRevision, action, body)
+    suspend fun callAt(revision: Long, action: String, body: JSONObject = JSONObject()): Any {
+        sessionFor(revision) ?: throw CancellationException("Session ended")
+        requestOverride?.let { handler ->
+            check(BuildConfig.DEBUG)
+            val result = handler(action, body, revision)
+            sessionFor(revision) ?: throw CancellationException("Session ended")
+            return result
+        }
         mutex.withLock {
             val saved = sessionFor(revision)
             if (saved != null && saved.optLong("expires_at") * 1000 < System.currentTimeMillis() + 60000) {
@@ -89,8 +124,40 @@ object Api {
         return result
     }
     suspend fun auth(action: String, username: String, password: String, code: String) {
-        val result = raw(action, obj("username" to username, "password" to password, "code" to code)) as JSONObject
+        val revision = sessionRevision
+        val result = authOverride?.let { check(BuildConfig.DEBUG); it(action, username, password, code) }
+            ?: raw(action, obj("username" to username, "password" to password, "code" to code)) as JSONObject
+        if (revision != sessionRevision) throw CancellationException("Session changed")
         result.optJSONObject("session")?.let { save(it, newLogin = true) }
     }
-    suspend fun logout() { runCatching { call("logout") }; save(null) }
+    suspend fun logout() {
+        val old = sessionSnapshot()
+        val oldActor=old.value?.optJSONObject("user")?.text("id").orEmpty()
+        val oldSession=CallSession(oldActor,old.revision)
+        val ownedIds=CallRuntime.markers(appContext).all().filter {it.actor==oldActor}.map {it.id}
+        val token = old.value?.text("access_token")
+        val handler = requestOverride
+        // Invalidate in-flight work before a slow or unreachable logout endpoint.
+        save(null)
+        cleanupScope.launch {
+            suspend fun oldRequest(action: String, body: JSONObject): Any =
+                if (BuildConfig.DEBUG && handler != null) handler(action,body,old.revision)
+                else raw(action,body,token,old.revision)
+            // Only this installation's persisted IDs may use the captured old credential.
+            // Local invalidation above is immediate; no continuation can adopt a new login.
+            withTimeoutOrNull(10_000) {
+                coroutineScope {
+                    ownedIds.forEach {id->launch {
+                        runCatching {
+                            boundedRetry(3,10_000,longArrayOf(1_000,3_000)) {
+                                withTimeout(2_500){oldRequest("call_end",obj("id" to id))}
+                            }
+                            CallRuntime.clearMarker(appContext,oldSession,id)
+                        }
+                    }}
+                }
+            }
+            withTimeoutOrNull(5_000){runCatching {if(handler!=null || !token.isNullOrEmpty())oldRequest("logout",JSONObject())}}
+        }
+    }
 }

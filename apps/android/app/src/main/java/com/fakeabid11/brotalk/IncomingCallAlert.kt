@@ -180,6 +180,7 @@ object CallAlerts {
         val manager = NotificationManagerCompat.from(context)
         if (!manager.areNotificationsEnabled()) return
         val open = Intent(context, MainActivity::class.java).putExtra("peer", call.caller).putExtra("call_id", call.id)
+            .putExtra("actor", owner).putExtra("revision", revision)
             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         val pending = PendingIntent.getActivity(context, call.id.hashCode(), open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val notification = NotificationCompat.Builder(context, "calls").setSmallIcon(R.drawable.ic_brotalk)

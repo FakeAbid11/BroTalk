@@ -75,7 +75,8 @@ internal fun CallHost(
     val latestStatus by rememberUpdatedState(call.text("status"))
     val refresh by rememberUpdatedState(onRefresh)
     val reportError by rememberUpdatedState(onError)
-    var engine by remember(id) { mutableStateOf<CallEngine?>(null) }
+    val engine = CallRuntime.coordinator?.takeIf { it.session.isCurrent() && it.call?.text("id") == id }?.media?.engine
+    val session = remember(id) { CallSession.capture() }
     var sheet by remember(id) { mutableStateOf<CallSheet?>(null) }
     var width by remember(id) { mutableIntStateOf(1080) }
     var fps by remember(id) { mutableIntStateOf(30) }
@@ -89,7 +90,7 @@ internal fun CallHost(
     var pendingShare by remember(id) { mutableStateOf<ShareRequest?>(null) }
 
     fun isCurrent(candidate: CallEngine): Boolean = lifetime.alive && !ending &&
-        latestStatus == "active" && engine === candidate && !candidate.isStopped
+        session.isCurrent() && latestStatus == "active" && engine === candidate && !candidate.isStopped
 
     fun changeCamera(candidate: CallEngine, enabled: Boolean) {
         if (!isCurrent(candidate)) { cameraBusy = false; return }
@@ -105,32 +106,18 @@ internal fun CallHost(
 
     // These launchers intentionally live outside the full screen and sheet branches.
     val acceptPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        if (accepting && lifetime.alive && !ending && latestStatus == "ringing") {
-            val microphoneGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-            if (microphoneGranted) {
-                scope.launch {
-                    try {
-                        Api.call("call_accept", obj("id" to id))
-                        CallAlerts.actionSucceeded(id)
-                        if (lifetime.alive) refresh()
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (error: Exception) {
-                        CallAlerts.actionFailed(id)
-                        if (lifetime.alive) reportError(error.message ?: "Call unavailable")
-                    } finally {
-                        accepting = false
-                    }
-                }
+        if (accepting && lifetime.alive && session.isCurrent() && !ending && latestStatus == "ringing" && activity.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
+            val microphoneGranted = CallPermissions.granted(context, Manifest.permission.RECORD_AUDIO)
+            val cameraGranted = call.text("kind") != "video" || CallPermissions.granted(context, Manifest.permission.CAMERA)
+            if (microphoneGranted && cameraGranted) {
+                try { CallRuntime.request(context, session, "call_accept", obj("id" to id, "kind" to call.text("kind"))) }
+                catch (error: Exception) { reportError(error.message ?: "Call unavailable"); CallAlerts.actionFailed(id) }
             } else {
-                accepting = false
                 CallAlerts.actionFailed(id)
-                reportError("Microphone permission is required for calls")
+                reportError(if (!microphoneGranted) "Microphone permission is required for calls" else "Camera permission is required for video calls")
             }
-        } else {
-            accepting = false
-            CallAlerts.actionFailed(id)
-        }
+        } else CallAlerts.actionFailed(id)
+        accepting = false
     }
     val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         val requestedEngine = pendingCamera
@@ -188,34 +175,9 @@ internal fun CallHost(
         pendingCamera = null
         pendingShare = null
         sheet = null
-        val current = engine
-        if (current != null && !current.isStopped) {
-            current.hangup {
-                if (lifetime.alive) {
-                    ending = false
-                    refresh()
-                }
-            }
-        } else {
-            scope.launch {
-                try {
-                    Api.call(if (incoming && latestStatus == "ringing") "call_decline" else "call_end", obj("id" to id))
-                    CallAlerts.actionSucceeded(id)
-                    if (lifetime.alive) {
-                        ending = false
-                        refresh()
-                    }
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (error: Exception) {
-                    ending = false
-                    CallAlerts.actionFailed(id)
-                    if (lifetime.alive) reportError(error.message ?: "Could not end call")
-                }
-            }
-        }
+        CallRuntime.end(context, id, session)
+        refresh()
     }
-
     fun toggleCamera() {
         val current = engine ?: return
         if (cameraBusy || !isCurrent(current)) return
@@ -263,19 +225,13 @@ internal fun CallHost(
     }
 
     LaunchedEffect(id, call.text("status")) {
-        if (latestStatus == "active" && engine == null && !ending) {
-            val cameraGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
-            val created = CallEngine(context.applicationContext, id, !incoming, call.text("kind") == "video" && cameraGranted)
-            engine = created
-            created.start(call.text("transport"))
-        }
         if (latestStatus == "ringing") {
             val remaining = runCatching { Instant.parse(call.text("created_at")).toEpochMilli() + 45100 - System.currentTimeMillis() }.getOrDefault(0)
             delay(remaining.coerceIn(0L, 45100L))
             refresh()
         }
     }
-    LaunchedEffect(call.toString(), engine) { engine?.update(call) }
+    LaunchedEffect(call.toString()) { CallRuntime.coordinator?.update(call) }
     LaunchedEffect(engine?.error) { engine?.error?.takeIf { it.isNotEmpty() }?.let { reportError(it) } }
     LaunchedEffect(engine, engine?.isStopped) {
         if (engine?.isStopped == true && !ending) {
@@ -290,7 +246,6 @@ internal fun CallHost(
         onDispose {
             lifetime.alive = false
             CallAlerts.actionFailed(id)
-            engine?.stop()
         }
     }
     BackHandler(enabled = expanded) {

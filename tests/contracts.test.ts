@@ -4,6 +4,7 @@ import {
   mergeMessages,
   otherParty,
   activeCall,
+  type Snapshot,
 } from "../packages/contracts/index.ts";
 import {
   username,
@@ -46,6 +47,51 @@ test("only live calls appear as active", () => {
     created_at: "",
     updated_at: "",
   } as const;
-  assert.equal(activeCall([c]), undefined);
+  for (const status of ["ended", "declined", "missed"] as const)
+    assert.equal(activeCall([{ ...c, status }]), undefined);
   assert.equal(otherParty(c, "a"), "b");
+});
+
+test("message timestamp ties keep a stable cursor order across catch-up pages", () => {
+  const message = {
+    sender: "a",
+    recipient: "b",
+    body: "hello",
+    created_at: "2026-12-10T12:00:00.000Z",
+  };
+  const first = { ...message, id: "10000000-0000-0000-0000-000000000001" };
+  const second = { ...message, id: "10000000-0000-0000-0000-000000000002" };
+  const third = { ...message, id: "10000000-0000-0000-0000-000000000003" };
+  assert.deepEqual(
+    mergeMessages([second, { ...first, pending: true }], [third, first]),
+    [first, second, third],
+  );
+});
+
+test("snapshots accept legacy payloads and optional blocked identities", () => {
+  const legacy: Snapshot = {
+    me: {
+      id: "me",
+      username: "Reader",
+      disabled: false,
+      last_seen: null,
+      typing_peer: null,
+      typing_at: null,
+    },
+    people: [],
+    friends: [],
+    blocks: ["blocked"],
+    unread: {},
+    calls: [],
+  };
+  const upgraded: Snapshot = {
+    ...legacy,
+    blocked_profiles: [{ id: "blocked", username: "Writer" }],
+  };
+  assert.equal(legacy.blocked_profiles, undefined);
+  assert.deepEqual(upgraded.blocks, legacy.blocks);
+  assert.deepEqual(upgraded.blocked_profiles, [
+    { id: "blocked", username: "Writer" },
+  ]);
+  assert.deepEqual(upgraded.people, []);
 });

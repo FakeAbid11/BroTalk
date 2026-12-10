@@ -1,5 +1,15 @@
 # Verification record
 
+## v0.1.6 reliability work
+
+GitHub Actions [run 48492589173](https://github.com/FakeAbid11/BroTalk/actions/runs/48492589173) passed for PR #11 source commit `53ff6a0fbb001eeb26fe45f9b0fd308767c21a66`: web compilation and tests, hosted-service configuration, isolated Windows previews at 1120×760 and 760×560, database migrations and transaction tests, backend type checking, Windows Rust tests and installer packaging, and Android unit tests, lint, and signed APK packaging. Android instrumentation passed all 20 tests on both API 34 and API 35. The main-branch build and backend deployment will run after merge and are required before release publication. The release changes and compatibility rules are recorded in [reliability-v016.md](reliability-v016.md).
+
+The workflow now applies every migration in order and checks a seeded upgrade from the initial schema. JavaScript regressions cover media capture races, account changes, remote termination, and conversation state. Isolated Windows checks exercise the actual built interface at 1120×760 and 760×560. Android instrumentation uses fake network/media adapters with the real activity and foreground service on API 34 and 35.
+
+Physical checks still required for v0.1.6: actual microphone silence before/after recreation and recovery; camera release after switching/off/hang-up; acceptance after Home and screen lock in both directions; and fresh screen-sharing consent after interruption. Installers must update existing installations using the same application identity and Android signing key. Automated fixtures do not certify these device behaviors.
+
+## Previous release evidence
+
 GitHub Actions [run 48095784359](https://github.com/FakeAbid11/BroTalk/actions/runs/48095784359) passed for v0.1.4 on main commit `f9333570b289c979dfbc81e12e994a327cbbfd61`: all 29 JavaScript tests, hosted-service configuration checks, frontend compilation, database permission tests, backend type checking, Windows Rust checks and installer packaging, and Android unit tests, lint, and signed APK packaging. [Backend deployment 48096926665](https://github.com/FakeAbid11/BroTalk/actions/runs/48096926665) and [release publication 48097081260](https://github.com/FakeAbid11/BroTalk/actions/runs/48097081260) passed for the same commit. Each release's published notes link its own final build and deployment evidence.
 
 v0.1.5 applies the approved interface polish described in [the design record](interface-polish.md). All compilation and automated verification run in GitHub Actions. Windows interface captures use the actual built frontend with fixture data and simulated media; no fixture account or message belongs to the production service. Android device rendering, large system text, keyboard behavior, and native call video require physical verification in addition to compilation and lint.

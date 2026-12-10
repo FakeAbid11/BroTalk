@@ -25,13 +25,16 @@ import io.livekit.android.room.track.LocalVideoTrackOptions
 import io.livekit.android.room.track.VideoCaptureParameter
 import io.livekit.android.room.track.screencapture.ScreenCaptureParams
 import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import livekit.org.webrtc.*
 import livekit.org.webrtc.audio.JavaAudioDeviceModule
 import org.json.JSONObject
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-class CallEngine(private val context: Context, val id: String, private val caller: Boolean, private val videoCall: Boolean) {
+internal class CallEngine(private val context: Context, val id: String, private val caller: Boolean, private val videoCall: Boolean, private val session: CallSession, private val terminal: (String) -> Unit) : OwnedCallMedia {
+    override val engine: CallEngine get() = this
     companion object { var current: CallEngine? = null }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var pc: PeerConnection? = null
@@ -64,7 +67,9 @@ class CallEngine(private val context: Context, val id: String, private val calle
     private var stopped by mutableStateOf(false)
     val isStopped: Boolean get() = stopped
     private var signalJob: Job? = null
+    private var startupJob: Job? = null
     private var fallbackJob: Job? = null
+    private val cameraChanges = Mutex()
     var status by mutableStateOf("Connecting directly…"); private set
     internal var microphoneState by mutableStateOf(MicrophoneState.Unmuting); private set
     val muted: Boolean get() = microphoneState == MicrophoneState.Muted
@@ -83,16 +88,21 @@ class CallEngine(private val context: Context, val id: String, private val calle
     var renderVersion by mutableIntStateOf(0); private set
     var error by mutableStateOf(""); private set
     private val manager = context.getSystemService(AudioManager::class.java)
-    fun launch(block: suspend () -> Unit) { scope.launch { try { block() } catch(e: CancellationException) { throw e } catch(e: Exception) { error=e.message ?: "Call operation failed" } } }
-    fun start(initialTransport: String) {
+    fun launch(block: suspend () -> Unit) { scope.launch { try { block() } catch(e: CancellationException) { throw e } catch(e: Exception) { error=e.message ?: "Call operation failed"; if(e is SecurityException) { stop(); terminal(error) } else if(pc == null && room == null && !stopped) scheduleFallback(0) } } }
+    override fun start(initialTransport: String) {
         if(stopped)return
         current=this
-        launch {
-            ContextCompat.startForegroundService(context, Intent(context,CallService::class.java))
-            manager.mode=AudioManager.MODE_IN_COMMUNICATION
-            @Suppress("DEPRECATION")
-            manager.isSpeakerphoneOn=true
-            if(initialTransport=="livekit") { fallback(); return@launch }
+        applyAudioRoute()
+        startupJob=scope.launch {
+            establishCallTransport(initialTransport=="livekit", {session.isCurrent()&&!stopped}, ::connectDirect, {if(!stopped)fallback()}) {failure->
+                error=failure.message?:"Call session ended";stop();terminal(error)
+            }
+        }
+    }
+    private suspend fun connectDirect() {
+            if(!session.isCurrent()) throw CancellationException("Session changed")
+            if(ContextCompat.checkSelfPermission(context,Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED) throw SecurityException("Microphone permission was revoked")
+            applyAudioRoute()
             LiveKit.init(context)
             egl=EglBase.create()
             adm=JavaAudioDeviceModule.builder(context).setAudioBufferCallback(directAudio).createAudioDeviceModule()
@@ -126,7 +136,7 @@ class CallEngine(private val context: Context, val id: String, private val calle
             audioSource=factory!!.createAudioSource(MediaConstraints())
             audio=factory!!.createAudioTrack("microphone",audioSource)
             microphone.replace(directMicrophone(adm!!, audio!!))
-            if(stopped)return@launch
+            if(stopped)return
             // Only the offerer creates media sections. An answer must use the sections
             // created by the remote offer, otherwise local tracks remain unnegotiated.
             if(caller) {
@@ -135,12 +145,12 @@ class CallEngine(private val context: Context, val id: String, private val calle
                 transceivers += pc!!.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO,RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_RECV,listOf("screen")))
                 transceivers += pc!!.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO,RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_RECV,listOf("screen-audio")))
             }
-            if(videoCall) enableCamera(true)
+            if(camera) enableCamera(true)
             if(caller) { val offer=createSdp(true); setSdp(offer,false); signal(obj("type" to "offer","sdp" to offer.description)) }
             signalJob=scope.launch {
                 while(isActive && !stopped && transport=="direct") {
                     runCatching {
-                        val signals=Api.call("signals",obj("id" to id,"after" to lastSignal)) as org.json.JSONArray
+                        val signals=request("signals",obj("id" to id,"after" to lastSignal)) as org.json.JSONArray
                         for(s in signals.objects()) {
                             val p=s.getJSONObject("payload")
                             when(p.text("type")) {
@@ -156,12 +166,10 @@ class CallEngine(private val context: Context, val id: String, private val calle
                 }
             }
             scheduleFallback(14000)
-        }
-        scope.launch { while(isActive && !stopped) { delay(20000); runCatching { update(Api.call("call_heartbeat",obj("id" to id)) as JSONObject) }.onFailure { if(Api.session==null)stop() } } }
     }
-    private fun scheduleFallback(ms: Long) { fallbackJob?.cancel(); fallbackJob=scope.launch { delay(ms); if(!connected && !stopped) { runCatching { Api.call("call_fallback",obj("id" to id)); launch { fallback() } }.onFailure { error=it.message ?: "Fallback unavailable" } } } }
-    fun update(call: JSONObject) { if(stopped)return;if(call.text("status")!="active"){stop();return};val shared=call.optBoolean(if(caller)"callee_sharing"else"caller_sharing");if(shared!=remoteSharing){remoteSharing=shared;renderVersion++};if(call.text("transport")=="livekit" && transport!="livekit" && !switching) launch { fallback() } }
-    private suspend fun signal(payload: JSONObject) { Api.call("signal",obj("id" to id,"payload" to payload)) }
+    private fun scheduleFallback(ms: Long) { fallbackJob?.cancel(); fallbackJob=scope.launch { delay(ms); fallbackJob=null; if(!connected && !stopped) fallback() } }
+    override fun update(call: JSONObject) { if(stopped)return;if(call.text("status")!="active"){stop();return};val shared=call.optBoolean(if(caller)"callee_sharing"else"caller_sharing");if(shared!=remoteSharing){remoteSharing=shared;renderVersion++};if(call.text("transport")=="livekit" && transport!="livekit" && !switching) launch { fallback() } }
+    private suspend fun signal(payload: JSONObject) { request("signal",obj("id" to id,"payload" to payload)) }
     private suspend fun createSdp(offer: Boolean): SessionDescription = suspendCancellableCoroutine { c ->
         val observer=object:SdpObserver { override fun onCreateSuccess(s:SessionDescription?) { if(c.isActive) if(s!=null)c.resume(s) else c.resumeWithException(IllegalStateException("No session description")) };override fun onCreateFailure(e:String?){if(c.isActive)c.resumeWithException(IllegalStateException(e))};override fun onSetSuccess(){};override fun onSetFailure(e:String?){} }
         if(offer) pc!!.createOffer(observer,MediaConstraints()) else pc!!.createAnswer(observer,MediaConstraints())
@@ -194,44 +202,98 @@ class CallEngine(private val context: Context, val id: String, private val calle
         renderVersion++
     }
     private suspend fun fallback() {
-        if(switching || stopped)return
-        switching=true;status="Connecting through fallback…";signalJob?.cancel();fallbackJob?.cancel()
+        if (switching || stopped) return
+        switching = true
+        startupJob?.takeUnless {it===currentCoroutineContext()[Job]}?.cancel()
+        signalJob?.cancel()
+        fallbackJob?.cancel()
+        fallbackJob = null
         microphone.replace(null)
         if(stopped)return
-        if(sharing){runCatching{Api.call("call_media",obj("id" to id,"sharing" to false))};error="Screen sharing stopped while switching connections. Start sharing again."}
-        releaseDirect();transport="livekit";renderVersion++
+        val wasSharing = sharing
+        runCatching { releaseDirect() }
+        transport = "livekit"
+        renderVersion++
+        if (wasSharing) error = "Screen sharing stopped while switching connections. Start sharing again."
         try {
-            val credentials=Api.call("call_token",obj("id" to id)) as JSONObject
-            if(stopped)return
-            val r=LiveKit.create(context,RoomOptions(adaptiveStream=true,dynacast=true));room=r
+            boundedRetry(3, 30_000, longArrayOf(1_000, 3_000), retryable = { it !is SecurityException && session.isCurrent() && !stopped }) { attempt ->
+                if (stopped || !session.isCurrent()) throw CancellationException("Call ended")
+                status = "Connecting through fallback… (${attempt + 1}/3)"
+                releaseFallback()
+                try {
+                    withTimeout(8_000) {
+                        request("call_fallback", obj("id" to id))
+                        if (wasSharing) request("call_media", obj("id" to id, "sharing" to false))
+                        connectFallback()
+                    }
+                } catch (failure: Exception) { releaseFallback(); throw failure }
+            }
+        } catch (cancelled: CancellationException) {
+            if (cancelled is TimeoutCancellationException) { error = "Fallback connection timed out"; stop(); terminal(error) }
+            else {
+                if(!session.isCurrent() && !stopped) {stop();terminal("Call session ended")}
+                throw cancelled
+            }
+        } catch (failure: Exception) {
+            error = failure.message ?: "Could not reconnect the call"
+            stop()
+            terminal(error)
+        } finally { switching = false }
+    }
+    private fun releaseFallback() {
+        microphone.replace(null)
+        val old = room
+        room = null
+        runCatching { old?.setMicrophoneMute(true) }
+        runCatching { old?.disconnect() }
+        runCatching { old?.release() }
+        fallbackMicrophones.clear()
+        lkCamera = null
+        lkScreen = null
+    }
+    private suspend fun connectFallback() {
+        run {
+            val credentials=request("call_token",obj("id" to id)) as JSONObject
+                val r=LiveKit.create(context,RoomOptions(adaptiveStream=true,dynacast=true));room=r
             r.setMicrophoneMute(true)
             scope.launch { r.events.collect { event ->
                 if(stopped || room!==r)return@collect
                 when(event) {
                     is RoomEvent.TrackSubscribed -> { if(event.track is io.livekit.android.room.track.VideoTrack) { if(event.publication.source==Track.Source.SCREEN_SHARE) lkScreen=event.track as io.livekit.android.room.track.VideoTrack else lkCamera=event.track as io.livekit.android.room.track.VideoTrack;renderVersion++ } }
                     is RoomEvent.TrackUnsubscribed -> { if(event.track==lkScreen)lkScreen=null;if(event.track==lkCamera)lkCamera=null;renderVersion++ }
-                    is RoomEvent.Reconnecting -> { microphone.replace(null);status="Reconnecting fallback…" }
-                    is RoomEvent.Reconnected -> { microphone.replace(fallbackMicrophone(r));status="Connected through fallback" }
-                    is RoomEvent.TrackPublished -> if(event.participant===r.localParticipant && event.publication.source==Track.Source.MICROPHONE) { applyScreenAudio();microphone.refresh(fromTrackEvent=true) }
+                    is RoomEvent.Reconnecting -> { microphone.replace(null);status="Reconnecting fallback…"; scope.launch { fallback() } }
+                    is RoomEvent.Reconnected -> { applyAudioRoute();microphone.replace(fallbackMicrophone(r));status="Connected through fallback" }
+                    is RoomEvent.TrackPublished -> if(event.participant===r.localParticipant && event.publication.source==Track.Source.MICROPHONE) { applyAudioRoute();applyScreenAudio();microphone.refresh(fromTrackEvent=true) }
                     is RoomEvent.TrackUnmuted -> if(event.participant===r.localParticipant && event.publication.source==Track.Source.MICROPHONE) microphone.refresh(fromTrackEvent=true)
-                    is RoomEvent.Disconnected -> if(!stopped) { status="Disconnected"; hangup() }
+                    is RoomEvent.Disconnected -> if(!stopped) { status="Reconnecting fallback…"; scope.launch { fallback() } }
                     else -> Unit
                 }
             } }
             r.connect(credentials.text("url"),credentials.text("token"))
             if(stopped){r.disconnect();return}
+            applyAudioRoute()
             microphone.replace(fallbackMicrophone(r))
-            if(stopped)return
-            r.localParticipant.setCameraEnabled(camera)
+            applyCameraIntent()
             if(stopped || room!==r)return
             status="Connected through fallback";renderVersion++
-        } finally {switching=false}
+        }
     }
     suspend fun enableCamera(enabled: Boolean) {
         if(stopped)return
-        if(enabled)ContextCompat.startForegroundService(context,Intent(context,CallService::class.java))
+        if(enabled)CallService.promoteCapture(session, camera = true)
+        camera=enabled
+        applyCameraIntent()
+    }
+    private suspend fun applyCameraIntent() = cameraChanges.withLock {
+        if(stopped)return@withLock
         val r=room
-        if(r!=null) { r.localParticipant.setCameraEnabled(enabled);if(stopped || room!==r)return;camera=enabled;renderVersion++;return }
+        if(r!=null) {
+            reconcileCameraIntent({!stopped&&room===r},{camera}) {r.localParticipant.setCameraEnabled(it)}
+            if(stopped || room!==r)return@withLock
+            renderVersion++
+            return@withLock
+        }
+        val enabled=camera
         if(enabled && cameraTrack==null) {
             val enumerator=Camera2Enumerator(context)
             val device=enumerator.deviceNames.firstOrNull { enumerator.isFrontFacing(it) } ?: enumerator.deviceNames.firstOrNull() ?: throw IllegalStateException("No camera available")
@@ -243,7 +305,7 @@ class CallEngine(private val context: Context, val id: String, private val calle
             transceivers.getOrNull(1)?.sender?.setTrack(cameraTrack,false)
         }
         if(enabled) cameraCapturer?.startCapture(1280,720,30) else cameraCapturer?.stopCapture()
-        cameraTrack?.setEnabled(enabled);camera=enabled;renderVersion++
+        cameraTrack?.setEnabled(enabled);renderVersion++
     }
     fun flipCamera(){if(stopped)return;cameraCapturer?.switchCamera(null); (room?.localParticipant?.getTrackPublication(Track.Source.CAMERA)?.track as? io.livekit.android.room.track.LocalVideoTrack)?.switchCamera()}
     fun toggleMute(){if(stopped)return;error="";microphone.toggle()}
@@ -295,11 +357,14 @@ class CallEngine(private val context: Context, val id: String, private val calle
     private fun endForUnsafeMicrophone() {
         error="Could not mute safely, so the call was ended."
         stop()
-        // stop() cancels the media scope. Server cleanup must not depend on that scope
-        // or delay release of the actual microphone.
-        CoroutineScope(Dispatchers.IO).launch { withTimeoutOrNull(8_000) { runCatching { Api.call("call_end",obj("id" to id)) } } }
+        terminal(error)
     }
-    @Suppress("DEPRECATION") fun toggleSpeaker(){if(stopped)return;speaker=!speaker;manager.isSpeakerphoneOn=speaker}
+    private suspend fun request(action: String, body: JSONObject = JSONObject()): Any {
+        if (!session.isCurrent()) { stop(); terminal("Call session ended"); throw CancellationException("Session changed") }
+        return Api.callAt(session.revision, action, body)
+    }
+    @Suppress("DEPRECATION") private fun applyAudioRoute(){if(stopped)return;manager.mode=AudioManager.MODE_IN_COMMUNICATION;manager.isSpeakerphoneOn=speaker}
+    fun toggleSpeaker(){if(stopped)return;speaker=!speaker;applyAudioRoute()}
     suspend fun share(data: Intent, width: Int, fps: Int, deviceAudio: Boolean = false) {
         if(stopped)return
         check(ContextCompat.checkSelfPermission(context,Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED){"Microphone permission is required for screen sharing during a call"}
@@ -316,11 +381,10 @@ class CallEngine(private val context: Context, val id: String, private val calle
                 screenAudio=ScreenAudioCapturer.createFromScreenShareTrack(track)?.apply{gain=0.7f}
                 applyScreenAudio();sharingAudio=screenAudio!=null
             }
-            Api.call("call_media",obj("id" to id,"sharing" to true));return
+            request("call_media",obj("id" to id,"sharing" to true));return
         }
         check(!stopped && !switching && transceivers.size==4) {"Wait for the call to connect before sharing your screen."}
-        ContextCompat.startForegroundService(context,Intent(context,CallService::class.java).putExtra("projection",true))
-        delay(250)
+        CallService.promoteCapture(session, true)
         check(!stopped && !switching && pc!=null && transceivers.size==4) {"Call connection changed. Start screen sharing again."}
         screenCapturer=ScreenCapturerAndroid(data,object: MediaProjection.Callback(){override fun onStop(){launch { stopShare() }}})
         screenHelper=SurfaceTextureHelper.create("BroTalkScreen",egl!!.eglBaseContext)
@@ -332,7 +396,7 @@ class CallEngine(private val context: Context, val id: String, private val calle
             applyScreenAudio();sharingAudio=true
         }
         screenTrack=factory!!.createVideoTrack("screen",screenSource)
-        transceivers[2].sender.setTrack(screenTrack,false);sharing=true;Api.call("call_media",obj("id" to id,"sharing" to true))
+        transceivers[2].sender.setTrack(screenTrack,false);sharing=true;request("call_media",obj("id" to id,"sharing" to true))
     }
     suspend fun stopShare(){
         if(stopped)return
@@ -341,8 +405,8 @@ class CallEngine(private val context: Context, val id: String, private val calle
         if(stopped)return
         transceivers.getOrNull(2)?.sender?.setTrack(null,false)
         val capturer=screenCapturer;screenCapturer=null;runCatching { capturer?.stopCapture() };capturer?.dispose()
-        screenTrack?.dispose();screenTrack=null;screenSource?.dispose();screenSource=null;screenHelper?.dispose();screenHelper=null;sharing=false;runCatching{Api.call("call_media",obj("id" to id,"sharing" to false))}
-        if(!stopped)ContextCompat.startForegroundService(context,Intent(context,CallService::class.java).putExtra("projection",false))
+        screenTrack?.dispose();screenTrack=null;screenSource?.dispose();screenSource=null;screenHelper?.dispose();screenHelper=null;sharing=false;runCatching{request("call_media",obj("id" to id,"sharing" to false))}
+        if(!stopped)CallService.promoteCapture(session, false)
     }
     fun attach(renderer: SurfaceViewRenderer, local: Boolean, fillCamera: Boolean = false): () -> Unit {
         if(stopped)return {}
@@ -361,7 +425,7 @@ class CallEngine(private val context: Context, val id: String, private val calle
         track?.addSink(renderer)
         return { runCatching { track?.removeSink(renderer) };renderer.release() }
     }
-    fun hangup(onEnded: () -> Unit = {}){scope.launch {withContext(NonCancellable){stop();runCatching {Api.call("call_end",obj("id" to id))};onEnded()}}}
+    fun hangup(onEnded: () -> Unit = {}) { stop(); terminal(""); onEnded() }
     private fun stopScreenAudio(){
         directAudio.bufferCallback=null
         fallbackMicrophones.forEach { it.setAudioBufferCallback(null) }
@@ -374,15 +438,15 @@ class CallEngine(private val context: Context, val id: String, private val calle
         runCatching { stopScreenAudio() }
         runCatching { audio?.dispose() };audio=null
         runCatching { audioSource?.dispose() };audioSource=null
-        runCatching { cameraCapturer?.stopCapture() };cameraCapturer?.dispose();cameraCapturer=null
-        runCatching { screenCapturer?.stopCapture() };screenCapturer?.dispose();screenCapturer=null
-        cameraTrack?.dispose();cameraTrack=null;screenTrack?.dispose();screenTrack=null
-        cameraSource?.dispose();cameraSource=null;screenSource?.dispose();screenSource=null
-        cameraHelper?.dispose();cameraHelper=null;screenHelper?.dispose();screenHelper=null
-        factory?.dispose();factory=null;adm?.release();adm=null
+        runCatching { cameraCapturer?.stopCapture() };runCatching { cameraCapturer?.dispose() };cameraCapturer=null
+        runCatching { screenCapturer?.stopCapture() };runCatching { screenCapturer?.dispose() };screenCapturer=null
+        runCatching { cameraTrack?.dispose() };cameraTrack=null;runCatching { screenTrack?.dispose() };screenTrack=null
+        runCatching { cameraSource?.dispose() };cameraSource=null;runCatching { screenSource?.dispose() };screenSource=null
+        runCatching { cameraHelper?.dispose() };cameraHelper=null;runCatching { screenHelper?.dispose() };screenHelper=null
+        runCatching { factory?.dispose() };factory=null;runCatching { adm?.release() };adm=null
         sharing=false
     }
-    fun stop(){
+    override fun stop(){
         if(stopped)return
         stopped=true;microphone.close();microphoneOpen=false;scope.cancel()
         runCatching { adm?.setMicrophoneMute(true) };runCatching { room?.setMicrophoneMute(true) }
@@ -391,6 +455,6 @@ class CallEngine(private val context: Context, val id: String, private val calle
         runCatching { room?.release() };room=null;fallbackMicrophones.clear()
         runCatching { egl?.release() };egl=null
         runCatching { manager.mode=AudioManager.MODE_NORMAL }
-        context.stopService(Intent(context,CallService::class.java));if(current===this)current=null
+        if(current===this)current=null
     }
 }
