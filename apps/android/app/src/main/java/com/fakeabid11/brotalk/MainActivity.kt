@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -396,7 +398,14 @@ class MainActivity : ComponentActivity() {
     if(modal=="settings"){
         var old by remember {mutableStateOf("")};var new by remember {mutableStateOf("")}
         val settingsList=rememberLazyListState()
-        LaunchedEffect(dialogError){if(dialogError.isNotEmpty())settingsList.scrollToItem(1)}
+        val errorBringIntoView=remember { BringIntoViewRequester() }
+        LaunchedEffect(dialogError){
+            if(dialogError.isNotEmpty()){
+                settingsList.scrollToItem(1)
+                withFrameNanos { }
+                errorBringIntoView.bringIntoView()
+            }
+        }
         AlertDialog(
             onDismissRequest={openDialog("")},
             title={Text("Settings")},
@@ -412,7 +421,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     item("error") {
-                        if(dialogError.isNotEmpty())Text(dialogError,color=BroTalkColors.Danger,modifier=Modifier.padding(top=12.dp))
+                        if(dialogError.isNotEmpty())Text(dialogError,color=BroTalkColors.Danger,modifier=Modifier.padding(top=12.dp).bringIntoViewRequester(errorBringIntoView))
                     }
                     item("password-heading") {
                         Text("Change password",style=MaterialTheme.typography.titleMedium,modifier=Modifier.padding(top=24.dp,bottom=8.dp))

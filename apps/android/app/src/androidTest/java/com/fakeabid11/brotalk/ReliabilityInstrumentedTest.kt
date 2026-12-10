@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
+import android.app.KeyguardManager
+import android.os.PowerManager
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.lifecycle.Lifecycle
@@ -56,7 +58,12 @@ class ReliabilityInstrumentedTest {
     private fun capture(name: String) {
         compose.waitForIdle()
         val directory=File(context.getExternalFilesDir(null),"screenshots").apply {mkdirs()}
-        assertTrue("Could not save $name screenshot",UiDevice.getInstance(InstrumentationRegistry.getInstrumentation()).takeScreenshot(File(directory,"$name.png")))
+        val file=File(directory,"$name.png")
+        val device=UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+        assertTrue("Could not save $name screenshot",device.takeScreenshot(file))
+        val shared=File("/sdcard/Download/brotalk-ci/$name.png")
+        val copied=device.executeShellCommand("mkdir -p /sdcard/Download/brotalk-ci && cp '${file.absolutePath}' '${shared.absolutePath}' && test -s '${shared.absolutePath}' && echo saved")
+        assertEquals("Could not preserve $name screenshot for CI", "saved", copied.trim())
     }
     private fun call(id: String = "11111111-1111-4111-8111-111111111111", status: String = "ringing") = obj(
         "id" to id, "caller" to "actor", "callee" to "friend", "status" to status,
@@ -308,16 +315,25 @@ class ReliabilityInstrumentedTest {
         launch(peer=true)
         lateinit var activity: MainActivity
         scenario!!.onActivity {activity=it}
+        val device=UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+        device.wakeUp()
+        device.executeShellCommand("wm dismiss-keyguard")
+        device.click(device.displayWidth/2,device.displayHeight/2)
         var readiness="window focus"
         try {
-            // API 34 can still be processing first-boot work when the first test starts.
             compose.waitUntil(30_000){activity.windowFocused}
             readiness="visible message"
             compose.waitUntil(30_000){runCatching {compose.onNodeWithText("Read me").assertIsDisplayed()}.isSuccess}
         } catch(failure:ComposeTimeoutException) {
             runCatching {capture("read-readiness-timeout")}
             val tree=runCatching {compose.onRoot().fetchSemanticsNode().toString()}.getOrDefault("Semantics unavailable")
-            throw AssertionError("Read readiness failed at $readiness: focused=${activity.windowFocused}, attempts=${attempts.get()}, requests=$requests\n$tree",failure)
+            val window=runCatching {activity.window.decorView.hasWindowFocus()}.getOrDefault(false)
+            val root=runCatching {activity.window.decorView.rootView.hasWindowFocus()}.getOrDefault(false)
+            val lifecycle=runCatching {activity.lifecycle.currentState}.getOrDefault(Lifecycle.State.DESTROYED)
+            val keyguard=runCatching {(context.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked}.getOrDefault(true)
+            val interactive=runCatching {(context.getSystemService(Context.POWER_SERVICE) as PowerManager).isInteractive}.getOrDefault(false)
+            val windows=runCatching {device.executeShellCommand("dumpsys window | grep -E 'mCurrentFocus|mFocusedApp|mObscuringWindow'")}.getOrDefault("Window service unavailable")
+            throw AssertionError("Read readiness failed at $readiness: focused=${activity.windowFocused}, decor=$window, root=$root, lifecycle=$lifecycle, keyguard=$keyguard, interactive=$interactive, attempts=${attempts.get()}, requests=$requests\n$windows\n$tree",failure)
         }
         try {compose.waitUntil(8_000){attempts.get()>=2}}
         catch(failure:ComposeTimeoutException){
@@ -436,6 +452,8 @@ class ReliabilityInstrumentedTest {
         compose.onNodeWithTag("settings-content").performScrollToNode(hasText("Change password") and hasClickAction())
         compose.onNode(hasText("Change password") and hasClickAction()).performClick()
         compose.waitUntil(5_000){compose.onAllNodesWithText("Current password is incorrect").fetchSemanticsNodes().isNotEmpty()}
+        capture("password-error-before-visibility-check")
+        compose.waitUntil(5_000){runCatching {compose.onNodeWithText("Current password is incorrect").assertIsDisplayed()}.isSuccess}
         capture("password-error-landscape-large-text")
         compose.onNodeWithText("Current password is incorrect").assertIsDisplayed()
         compose.onNodeWithText("Done").assertIsDisplayed().performClick()
