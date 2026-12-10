@@ -404,22 +404,22 @@ class MainActivity : ComponentActivity() {
         var old by remember {mutableStateOf("")};var new by remember {mutableStateOf("")}
         val settingsList=rememberLazyListState()
         val errorBringIntoView=remember { BringIntoViewRequester() }
-        val focusManager=LocalFocusManager.current
-        val keyboardController=LocalSoftwareKeyboardController.current
-        LaunchedEffect(dialogError){
-            if(dialogError.isNotEmpty()){
-                focusManager.clearFocus(force=true)
-                keyboardController?.hide()
-                withFrameNanos { }
-                settingsList.scrollToItem(1)
-                withFrameNanos { }
-                errorBringIntoView.bringIntoView()
-            }
-        }
         AlertDialog(
             onDismissRequest={openDialog("")},
             title={Text("Settings")},
             text={
+                val focusManager=LocalFocusManager.current
+                val keyboardController=LocalSoftwareKeyboardController.current
+                LaunchedEffect(dialogError){
+                    if(dialogError.isNotEmpty()){
+                        focusManager.clearFocus(force=true)
+                        keyboardController?.hide()
+                        withFrameNanos { }
+                        settingsList.scrollToItem(1)
+                        withFrameNanos { }
+                        errorBringIntoView.bringIntoView()
+                    }
+                }
                 LazyColumn(state=settingsList,modifier=Modifier.testTag("settings-content")) {
                     item("profile") {
                         Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {

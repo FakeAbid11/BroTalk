@@ -1,4 +1,5 @@
 import { bindSessionApi, isSessionError } from "./api";
+import type { api } from "./api";
 import type { Call } from "../../../packages/contracts";
 import { retryCallEnd } from "./call-cleanup";
 

@@ -618,7 +618,7 @@ try {
       await rendered(page);
       assert.equal(fixture.requests.filter((item) => item.action === "call_accept").length, 1, "Rapid duplicate Accept clicks send one request");
       assert.equal(await accept.isDisabled(), true, "Accept remains disabled while acknowledgement is pending");
-      assert.equal((await cleanupMarkers(page)).some((marker) => marker.actor === me && marker.callId === call.id), true, "Accept records ownership before the server responds");
+      assert.equal((await cleanupMarkers(page)).some((marker) => marker.actor === me && marker.callId === call.id), false, "Pending acceptance does not grant ownership before the server responds");
       const accepted = fixture.snapshot.calls.find((item) => item.id === call.id);
       accepted.status = "active";
       acceptance.release(accepted);

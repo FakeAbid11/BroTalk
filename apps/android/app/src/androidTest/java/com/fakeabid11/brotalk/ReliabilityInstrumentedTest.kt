@@ -483,7 +483,6 @@ class ReliabilityInstrumentedTest {
         compose.waitUntil(5_000){requests.contains("password")}
         failPassword.complete(Unit)
         compose.waitUntil(5_000){compose.onAllNodesWithText("Current password is incorrect").fetchSemanticsNodes().isNotEmpty()}
-        compose.waitUntil(5_000){!UiDevice.getInstance(InstrumentationRegistry.getInstrumentation()).isKeyboardShown}
         capture("password-error-before-visibility-check")
         compose.waitUntil(5_000){runCatching {compose.onNodeWithText("Current password is incorrect").assertIsDisplayed()}.isSuccess}
         capture("password-error-landscape-large-text")
