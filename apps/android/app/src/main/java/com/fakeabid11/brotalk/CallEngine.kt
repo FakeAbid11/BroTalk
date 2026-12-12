@@ -82,7 +82,7 @@ internal class CallEngine(private val context: Context, val id: String, private 
     private val audioPreferences = context.getSharedPreferences("brotalk_audio", Context.MODE_PRIVATE)
     var noiseCancellationEnabled by mutableStateOf(audioPreferences.getBoolean("noise_suppression", true)); private set
     var noiseSuppressionStatus by mutableStateOf(if (noiseCancellationEnabled) NoiseSuppressionStatus.Starting else NoiseSuppressionStatus.Disabled); private set
-    private val noiseProcessor = MicrophoneNoiseSuppression(noiseCancellationEnabled, onStatus = {
+    private val noiseProcessor: MicrophoneNoiseSuppression = MicrophoneNoiseSuppression(noiseCancellationEnabled, onStatus = {
         scope.launch { noiseSuppressionStatus = currentNoiseStatus() }
     })
     private var noiseCallback: AudioBufferCallback? = null
@@ -349,7 +349,7 @@ internal class CallEngine(private val context: Context, val id: String, private 
         noiseProcessor.setEnabled(enabled)
         noiseSuppressionStatus = noiseProcessor.status
     }
-    private fun currentNoiseStatus() = noiseProcessor.status
+    private fun currentNoiseStatus(): NoiseSuppressionStatus = noiseProcessor.status
 
     private fun directMicrophone(module: JavaAudioDeviceModule, track: AudioTrack) = GatedMicrophoneEndpoint(
         current = { !stopped && adm===module && audio===track },
