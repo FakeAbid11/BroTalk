@@ -3,7 +3,7 @@ import { NoiseFrameProcessor } from "./noise-frame";
 
 declare const sampleRate: number;
 declare class AudioWorkletProcessor { readonly port: MessagePort; }
-declare function registerProcessor(name: string, processor: typeof AudioWorkletProcessor): void;
+declare function registerProcessor(name: string, processor: new (options: AudioWorkletNodeOptions) => AudioWorkletProcessor): void;
 
 class BroTalkNoiseProcessor extends AudioWorkletProcessor {
   private module?: ReturnType<typeof createRnnoise>;
@@ -14,7 +14,7 @@ class BroTalkNoiseProcessor extends AudioWorkletProcessor {
   private muted = true;
   private destroyed = false;
 
-  constructor(options: { processorOptions?: { enabled?: boolean } }) {
+  constructor(options: AudioWorkletNodeOptions) {
     super();
     this.enabled = options.processorOptions?.enabled !== false;
     this.port.onmessage = (event) => {

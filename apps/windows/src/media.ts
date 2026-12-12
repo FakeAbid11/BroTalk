@@ -495,6 +495,7 @@ export class CallMedia {
     this.noisePending++;
     this.emit();
     let pipeline: NoisePipeline | undefined, installed = false, unavailable = false, timedOut = false;
+    const captureEnded = () => input.track.readyState === "ended";
     let cancelInitialization!: () => void;
     const cancelled = new Promise<undefined>((resolve) => {
       cancelInitialization = () => { pipeline?.stop(); resolve(undefined); };
@@ -513,7 +514,7 @@ export class CallMedia {
         unavailable = !initialization.signal.aborted;
         return;
       }
-      if (this.stopped || initialization.signal.aborted || input.track.readyState === "ended") return;
+      if (this.stopped || initialization.signal.aborted || captureEnded()) return;
       const candidate = pipeline;
       const configuring = (async () => {
         await candidate.setMuted(true);
@@ -528,7 +529,7 @@ export class CallMedia {
         return false;
       })();
       const configured = await Promise.race([configuring, cancelled]);
-      if (!configured || this.stopped || initialization.signal.aborted || input.track.readyState === "ended") return;
+      if (!configured || this.stopped || initialization.signal.aborted || captureEnded()) return;
       this.noisePipelines.set(input, pipeline);
       this.microphone.setOutput(input, pipeline.output, (muted) => candidate.setMuted(muted));
       installed = true;
