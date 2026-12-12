@@ -11,7 +11,7 @@ function track() {
   let ended = false;
   return { enabled: true, get readyState() { return ended ? "ended" : "live"; }, stop() { ended = true; } } as MediaStreamTrack;
 }
-function browser(t: TestContext, options: { module?: Promise<void>; resume?: Promise<void> } = {}) {
+function browser(t: TestContext, options: { module?: Promise<void>; resume?: Promise<void>; readyOnResume?: boolean } = {}) {
   const output = track(), nodes: Node[] = [], contexts: Context[] = [];
   const resumed = deferred();
   const messages: Array<{ type: string; id?: number; enabled?: boolean; muted?: boolean }> = [];
@@ -25,7 +25,13 @@ function browser(t: TestContext, options: { module?: Promise<void>; resume?: Pro
     constructor() { contexts.push(this); }
     createMediaStreamDestination() { return { stream: { getAudioTracks: () => [output], getTracks: () => [output] } }; }
     createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
-    async resume() { resumed.resolve(); await options.resume; if (this.state !== "closed") this.state = "running"; }
+    async resume() {
+      resumed.resolve(); await options.resume;
+      if (this.state !== "closed") {
+        this.state = "running";
+        if (options.readyOnResume) for (const node of nodes) node.port.onmessage?.({ data: { type: "ready" } });
+      }
+    }
     async close() { this.closed++; this.state = "closed"; }
   }
   class Node {
@@ -38,7 +44,10 @@ function browser(t: TestContext, options: { module?: Promise<void>; resume?: Pro
       },
       close() {},
     };
-    constructor() { nodes.push(this); queueMicrotask(() => this.port.onmessage?.({ data: { type: "ready" } })); }
+    constructor() {
+      nodes.push(this);
+      if (!options.readyOnResume) queueMicrotask(() => this.port.onmessage?.({ data: { type: "ready" } }));
+    }
     connect() {}
     disconnect() {}
   }
@@ -98,7 +107,19 @@ test("abort while resuming closes the already created processed output", { timeo
   await fake.resumed.promise;
   controller.abort();
   assert.equal(await starting, undefined);
-  assert.equal(fake.output.readyState, "ended");
+  assert.equal(fake.nodes.length, 1);
+  assert.equal(fake.contexts[0].closed, 1);
+  assert.equal(fake.output.readyState, "live", "no output is created before the context resumes");
   assert.equal(fake.contexts[0].closed, 1);
   resuming.resolve();
+});
+
+test("startup resumes a suspended context before waiting for the worklet constructor", { timeout: 3000 }, async (t) => {
+  const fake = browser(t, { readyOnResume: true }), controller = new AbortController();
+  const pipeline = await createBrowserNoisePipeline(track(), true, controller.signal, () => assert.fail("startup must succeed"), "test-worklet.js");
+  assert.ok(pipeline);
+  assert.equal(fake.contexts[0].state, "running");
+  assert.equal(fake.output.enabled, false);
+  pipeline.stop();
+  assert.equal(fake.output.readyState, "ended");
 });

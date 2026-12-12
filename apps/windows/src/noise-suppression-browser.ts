@@ -69,6 +69,10 @@ export async function createBrowserNoisePipeline(
       };
       node!.onprocessorerror = fail;
     });
+    // A suspended context may defer the worklet constructor until rendering starts.
+    // Raw capture and output are still gated while the ready handshake completes.
+    await Promise.race([context.resume(), interrupted]);
+    if (stopped || context.state !== "running") { stop(); return undefined; }
     await Promise.race([initialization, interrupted]);
     if (stopped) return undefined;
     destination = context.createMediaStreamDestination();
@@ -77,8 +81,6 @@ export async function createBrowserNoisePipeline(
     source = context.createMediaStreamSource(new MediaStream([raw]));
     source.connect(node);
     node.connect(destination);
-    await Promise.race([context.resume(), interrupted]);
-    if (stopped || context.state !== "running") { stop(); return undefined; }
     context.onstatechange = () => { if (ready && !stopped && context.state !== "running") fail(); };
     clearTimeout(startupTimer);
     started = true;
