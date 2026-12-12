@@ -35,6 +35,7 @@ const browser = await chromium.launch({ args: ["--autoplay-policy=no-user-gestur
 const checks = [];
 const problems = [];
 const noiseMeasurements = [];
+const browserDiagnostics = [];
 
 const me = "f4bc53a4-2dc8-49a2-ae1d-c88a490a44e0";
 const friend = "599d8f58-2791-44a9-9965-15a8c64eab48";
@@ -67,6 +68,9 @@ async function openFixture(viewport, mode = "friends") {
   const context = await browser.newContext({ viewport, deviceScaleFactor: 1, reducedMotion: "reduce", locale: "en-US", timezoneId: "Asia/Dhaka", serviceWorkers: "block" });
   const page = await context.newPage();
   page.on("pageerror", (error) => problems.push(`Browser error: ${error.name}`));
+  page.on("console", (message) => {
+    if (["error", "warning"].includes(message.type())) browserDiagnostics.push({ mode, type: message.type(), text: message.text() });
+  });
   const snapshot = {
     me: { ...people[0], owner: true }, people, blocks: [blocked], blocked_profiles: [{ id: blocked, username: "Mira" }],
     unread: { [friend]: 2 }, calls: mode === "call-unowned" ? [{ ...call }] : mode.startsWith("incoming") ? [{ ...call, caller: friend, callee: me, status: "ringing", created_at: new Date().toISOString() }] : [],
@@ -833,7 +837,7 @@ try {
   }
   assert.deepEqual(problems, [], "Fixture must not use unhandled API routes or have browser errors");
 } finally {
-  await writeFile(resolve(output, "verification.json"), JSON.stringify({ checks, problems, noiseMeasurements, note: "CI fixtures only. No real accounts, messages, media, or network calls. Chromium layout does not establish native WebView2 or physical Android behavior." }, null, 2));
+  await writeFile(resolve(output, "verification.json"), JSON.stringify({ checks, problems, noiseMeasurements, browserDiagnostics, note: "CI fixtures only. No real accounts, messages, media, or network calls. Chromium layout does not establish native WebView2 or physical Android behavior." }, null, 2));
   await browser.close();
   await new Promise((done) => server.close(done));
 }

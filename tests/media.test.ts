@@ -768,3 +768,49 @@ test("stalled noise constraints time out and recover without reopening a muted m
     assert.equal(replacement.enabled, false, "late constraints cannot apply stale unmute intent");
   } finally { finish(); media.stop(); }
 });
+
+for (const muted of [false, true]) {
+  test(`runtime processor failure preserves ${muted ? "muted" : "unmuted"} microphone intent on basic fallback`, { timeout: 3000 }, async (t) => {
+    const raw = track("audio"), replacement = track("audio"), output = track("audio"), fake = fakeLiveKit();
+    let selected = raw, state!: MediaState, fail!: () => void, complete!: () => void, builds = 0, stopped = false;
+    const recovered = new Promise<void>((resolve) => { complete = resolve; });
+    t.mock.method(devices, "getUserMedia", async () => stream(selected));
+    t.mock.method(globalThis, "fetch", async () => Response.json({ url: "wss://example.invalid", token: "test" }));
+    const pipeline: NoisePipeline = {
+      output,
+      async setEnabled() { if (stopped) throw new Error("Noise suppression is unavailable"); },
+      async setMuted() { if (stopped) throw new Error("Noise suppression is unavailable"); },
+      stop() { stopped = true; output.enabled = false; output.stop(); },
+    };
+    const factory: NoisePipelineFactory = async (_raw, _enabled, _signal, failed) => {
+      builds++;
+      // The browser closes its output and command channel before notifying CallMedia.
+      fail = () => { pipeline.stop(); failed(); };
+      return pipeline;
+    };
+    const media = new CallMedia({ ...call, transport: "livekit" }, "me", (next) => {
+      state = next;
+      if (raw.readyState === "ended" && !next.microphone.pending) complete();
+    }, async () => fake.sdk, () => {}, factory);
+    try {
+      await media.start();
+      if (muted) await media.toggleMute();
+      selected = replacement;
+      fail();
+      await recovered;
+      assert.equal(builds, 1, "recovery uses basic processing without reopening the failed processor");
+      assert.equal(state.noiseSuppression.status, "basic");
+      assert.match(state.noiseSuppression.error, /stopped/);
+      assert.equal(state.microphone.desiredMuted, muted);
+      assert.equal(state.muted, muted);
+      assert.equal(replacement.enabled, !muted);
+      assert.equal(raw.readyState, "ended");
+      assert.equal(output.readyState, "ended");
+      assert.equal(fake.rooms[0].published[0].mediaStreamTrack, replacement);
+      if (!muted) await media.toggleMute();
+      await media.toggleMute();
+      assert.equal(state.muted, false, "the recovered basic microphone can unmute");
+      assert.equal(replacement.enabled, true);
+    } finally { media.stop(); }
+  });
+}

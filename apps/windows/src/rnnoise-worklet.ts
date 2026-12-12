@@ -30,7 +30,7 @@ class BroTalkNoiseProcessor extends AudioWorkletProcessor {
           this.enabled = enabled;
           this.muted = muted;
           this.port.postMessage({ type: "configured", id: event.data.id });
-        } catch { this.fail(); }
+        } catch (error) { this.fail(error); }
       }
     };
     try {
@@ -47,8 +47,8 @@ class BroTalkNoiseProcessor extends AudioWorkletProcessor {
         frame.set(module.HEAPF32.subarray(offset, offset + 480));
       });
       this.port.postMessage({ type: "ready" });
-    } catch {
-      this.fail();
+    } catch (error) {
+      this.fail(error);
     }
   }
 
@@ -63,11 +63,14 @@ class BroTalkNoiseProcessor extends AudioWorkletProcessor {
     try {
       if (this.enabled) this.frames?.process(input, output);
       else output.set(input);
-    } catch { this.fail(); }
+    } catch (error) { this.fail(error); }
     return !this.destroyed;
   }
 
-  private fail() { this.port.postMessage({ type: "failed" }); this.destroy(); }
+  private fail(error: unknown) {
+    this.port.postMessage({ type: "failed", reason: error instanceof Error ? error.message : String(error) });
+    this.destroy();
+  }
   private destroy() {
     if (this.destroyed) return;
     this.destroyed = true;

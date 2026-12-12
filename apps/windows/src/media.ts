@@ -566,6 +566,9 @@ export class CallMedia {
     this.noiseUnavailable = true;
     this.noiseError = "AI noise suppression stopped. Using basic microphone processing.";
     this.microphone.setActive(input, false);
+    // The failed processor may already be stopped. Its closed command channel must
+    // not turn replacement's mute reconciliation into a new user mute request.
+    input.processorMuted = undefined;
     const recovering = this.switchDevice("audioinput", this.microphoneDevice).catch(() => {
       if (!this.stopped) this.endLocally("Microphone processing could not recover safely");
     }).finally(() => { if (this.noiseRecovery === recovering) this.noiseRecovery = undefined; });

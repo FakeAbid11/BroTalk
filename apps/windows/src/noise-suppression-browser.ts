@@ -58,7 +58,10 @@ export async function createBrowserNoisePipeline(
       rejectReady = reject;
       node!.port.onmessage = (event) => {
         if (event.data?.type === "ready") { ready = true; rejectReady = undefined; resolve(); }
-        if (event.data?.type === "failed") fail();
+        if (event.data?.type === "failed") {
+          console.warn("AI noise suppression processor stopped:", event.data.reason);
+          fail();
+        }
         if (event.data?.type === "configured") {
           const job = pending.get(event.data.id);
           if (job) { clearTimeout(job.timer); pending.delete(event.data.id); job.resolve(); }
@@ -100,5 +103,8 @@ export async function createBrowserNoisePipeline(
       setMuted: (value) => configure({ type: "muted", muted: value }),
       stop,
     };
-  } catch { stop(); return undefined; }
+  } catch (error) {
+    if (!signal.aborted) console.warn("AI noise suppression could not start:", error);
+    stop(); return undefined;
+  }
 }
