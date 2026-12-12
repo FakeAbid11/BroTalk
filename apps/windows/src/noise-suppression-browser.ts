@@ -14,6 +14,7 @@ export async function createBrowserNoisePipeline(
   void interrupted.catch(() => {});
   const pending = new Map<number, { resolve: () => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
   let startupTimer: ReturnType<typeof setTimeout> | undefined;
+  let startupStage = "loading worklet";
   const stop = () => {
     if (stopped) return;
     stopped = true;
@@ -45,11 +46,12 @@ export async function createBrowserNoisePipeline(
     if (wasStarted && !signal.aborted) failed();
   };
   signal.addEventListener("abort", stop, { once: true });
-  startupTimer = setTimeout(stop, 8000);
+  startupTimer = setTimeout(() => { console.warn("AI noise suppression startup timed out:", startupStage); stop(); }, 8000);
   try {
     if (signal.aborted || context.sampleRate !== 48000) { stop(); return undefined; }
     await Promise.race([context.audioWorklet.addModule(workletUrl), interrupted]);
     if (stopped) return undefined;
+    startupStage = "creating processor";
     node = new AudioWorkletNode(context, "brotalk-noise-suppression", {
       numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1],
       channelCount: 1, channelCountMode: "explicit", processorOptions: { enabled },
@@ -69,18 +71,20 @@ export async function createBrowserNoisePipeline(
       };
       node!.onprocessorerror = fail;
     });
-    // A suspended context may defer the worklet constructor until rendering starts.
-    // Raw capture and output are still gated while the ready handshake completes.
-    await Promise.race([context.resume(), interrupted]);
-    if (stopped || context.state !== "running") { stop(); return undefined; }
-    await Promise.race([initialization, interrupted]);
-    if (stopped) return undefined;
     destination = context.createMediaStreamDestination();
     const output = destination.stream.getAudioTracks()[0];
     output.enabled = false;
     source = context.createMediaStreamSource(new MediaStream([raw]));
     source.connect(node);
     node.connect(destination);
+    // The render graph must run before the worklet constructor can acknowledge.
+    // Raw capture, worklet processing, and destination output remain gated.
+    startupStage = "resuming audio graph";
+    await Promise.race([context.resume(), interrupted]);
+    if (stopped || context.state !== "running") { stop(); return undefined; }
+    startupStage = "waiting for processor readiness";
+    await Promise.race([initialization, interrupted]);
+    if (stopped) return undefined;
     context.onstatechange = () => { if (ready && !stopped && context.state !== "running") fail(); };
     clearTimeout(startupTimer);
     started = true;

@@ -109,7 +109,7 @@ test("abort while resuming closes the already created processed output", { timeo
   assert.equal(await starting, undefined);
   assert.equal(fake.nodes.length, 1);
   assert.equal(fake.contexts[0].closed, 1);
-  assert.equal(fake.output.readyState, "live", "no output is created before the context resumes");
+  assert.equal(fake.output.readyState, "ended", "the gated output is released if resume is interrupted");
   assert.equal(fake.contexts[0].closed, 1);
   resuming.resolve();
 });
