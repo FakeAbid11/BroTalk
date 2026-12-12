@@ -468,6 +468,17 @@ function CallView({
         )}
       </div>
       <div className="call-options">
+        <button
+          type="button"
+          className="noise-suppression-toggle"
+          role="switch"
+          aria-label="AI noise suppression"
+          aria-checked={media?.noiseSuppression.enabled !== false}
+          disabled={!media || media.noiseSuppression.status === "starting"}
+          onClick={() => { if (controller.current) execute(() => controller.current!.setNoiseSuppression(!media?.noiseSuppression.enabled)); }}
+        >
+          AI noise suppression: {media?.noiseSuppression.enabled === false ? "Off" : "On"}
+        </button>
         <select
           aria-label="Screen quality"
           value={quality}
@@ -509,6 +520,12 @@ function CallView({
           </select>
         ))}
       </div>
+      <p className="microphone-status" role="status" data-noise-suppression={media?.noiseSuppression.status || "starting"}>
+        {media?.noiseSuppression.status === "starting" || !media
+          ? "AI noise suppression: Starting…"
+          : `AI noise suppression: ${media.noiseSuppression.enabled ? "On" : "Off"} (${media.noiseSuppression.status === "ai" ? "AI" : "Basic"})`}
+      </p>
+      {media?.noiseSuppression.error && <p className="call-error" role="status">{media.noiseSuppression.error}</p>}
       <div className="call-buttons">
         <IconButton
           pressed={!!media?.muted}

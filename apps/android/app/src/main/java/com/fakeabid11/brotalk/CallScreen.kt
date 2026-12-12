@@ -356,6 +356,21 @@ internal fun CallHost(
                         Text("Speaker", modifier = Modifier.weight(1f).padding(horizontal = 16.dp))
                         Switch(checked = current.speaker, onCheckedChange = { if (isCurrent(current)) current.toggleSpeaker() }, enabled = enabled, modifier = Modifier.semantics { contentDescription = "Speaker" })
                     }
+                    Row(Modifier.fillMaxWidth().heightIn(min = 72.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.GraphicEq, null, tint = CallSecondary)
+                        Column(Modifier.weight(1f).padding(horizontal = 16.dp)) {
+                            Text("AI noise suppression", style = MaterialTheme.typography.bodyLarge)
+                            Text(when (current.noiseSuppressionStatus) {
+                                NoiseSuppressionStatus.Active -> "Reducing microphone background noise"
+                                NoiseSuppressionStatus.Starting -> if (current.muted) "Ready when your microphone is on" else "Starting…"
+                                NoiseSuppressionStatus.Basic -> "AI unavailable · using basic processing"
+                                NoiseSuppressionStatus.Disabled -> "AI off · basic processing remains"
+                            }, color = CallSecondary, style = MaterialTheme.typography.bodySmall)
+                        }
+                        Switch(checked = current.noiseCancellationEnabled,
+                            onCheckedChange = { if (isCurrent(current)) current.setNoiseCancellation(it) },
+                            enabled = enabled, modifier = Modifier.semantics { contentDescription = "AI noise suppression" })
+                    }
                     OutlinedButton(
                         onClick = { if (isCurrent(current)) current.flipCamera() },
                         enabled = enabled && current.camera && !cameraBusy,

@@ -5,7 +5,13 @@ export interface PublishedMicrophone {
   unmute(): Promise<unknown>;
 }
 
-export type MicrophoneInput = { track: MediaStreamTrack; publication?: PublishedMicrophone; active: boolean };
+export type MicrophoneInput = {
+  track: MediaStreamTrack;
+  output: MediaStreamTrack;
+  processorMuted?: (muted: boolean) => Promise<void>;
+  publication?: PublishedMicrophone;
+  active: boolean;
+};
 export type MicrophoneState = {
   muted: boolean;
   pending: boolean;
@@ -27,7 +33,7 @@ export class MicrophoneController {
 
   add(track: MediaStreamTrack): MicrophoneInput {
     // A capture must remain silent until its current owner explicitly applies intent.
-    const input: MicrophoneInput = { track, active: true };
+    const input: MicrophoneInput = { track, output: track, active: true };
     try { this.disable(input); }
     catch (error) { this.stopInput(input); throw error; }
     if (this.closed) { track.stop(); return input; }
@@ -41,6 +47,23 @@ export class MicrophoneController {
     this.stopInput(input);
     this.revision++;
     this.state.available = [...this.inputs].some((item) => item.active && item.track.readyState === "live");
+  }
+
+  /** Both raw capture and processed output must obey the same synchronous mute gate. */
+  setOutput(input: MicrophoneInput, output: MediaStreamTrack, processorMuted?: (muted: boolean) => Promise<void>) {
+    try {
+      output.enabled = false;
+      if (output.enabled) throw new Error("Microphone output did not mute");
+      if (this.closed || !this.inputs.has(input)) { output.stop(); return; }
+      this.disable(input);
+      input.output = output;
+      input.processorMuted = processorMuted;
+      this.revision++;
+    } catch (error) {
+      try { output.stop(); } catch {}
+      this.failClosed();
+      throw error;
+    }
   }
 
   setActive(input: MicrophoneInput, active: boolean) {
@@ -120,6 +143,12 @@ export class MicrophoneController {
         for (const input of this.inputs) {
           const inputMuted = muted || !input.active;
           if (inputMuted) this.disable(input);
+          // Clear the processor's queued speech before a publication can reopen.
+          if (input.processorMuted) {
+            await this.withDeadline(input.processorMuted(inputMuted));
+            if (this.closed || !this.inputs.has(input)) { this.stopInput(input); return; }
+            if (revision !== this.revision) { this.disable(input); break; }
+          }
           const publication = input.publication;
           if (publication) {
             await this.withDeadline(inputMuted ? publication.mute() : publication.unmute());
@@ -161,7 +190,7 @@ export class MicrophoneController {
   }
 
   private setEnabled(input: MicrophoneInput, enabled: boolean) {
-    for (const track of new Set([input.track, input.publication?.mediaStreamTrack].filter((t): t is MediaStreamTrack => !!t))) {
+    for (const track of new Set([input.track, input.output, input.publication?.mediaStreamTrack].filter((t): t is MediaStreamTrack => !!t))) {
       if (track.readyState === "ended") {
         if (enabled) throw new Error("Microphone is no longer available");
         continue;
@@ -177,7 +206,7 @@ export class MicrophoneController {
     catch { this.failClosed(); return false; }
   }
   private stopInput(input: MicrophoneInput) {
-    for (const track of new Set([input.track, input.publication?.mediaStreamTrack])) {
+    for (const track of new Set([input.track, input.output, input.publication?.mediaStreamTrack])) {
       if (track) { try { track.enabled = false; } catch {} try { track.stop(); } catch {} }
     }
   }

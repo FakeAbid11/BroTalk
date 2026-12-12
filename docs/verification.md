@@ -1,5 +1,13 @@
 # Verification record
 
+## Unreleased call video and audio changes
+
+PR [#12](https://github.com/FakeAbid11/BroTalk/pull/12) rounds Android's main video frame to 12 dp and the local preview to 8 dp. It also adds default-on, device-persisted RNNoise microphone suppression on Android and Windows, described in [call-audio.md](call-audio.md). These changes are not included in the published v0.1.6 installers.
+
+Automated validation for the combined change is pending GitHub Actions. No builds or tests run on the development laptop. Added checks exercise Windows frame adaptation, microphone startup/mute/replacement/cleanup, and the actual bundled WebAssembly model under the application CSP at both existing window sizes. Android adds fake-DSP unit regressions and native JNI instrumentation on API 34 and 35.
+
+Physical checks remain separate: live video corner rendering; speech clarity and fan/keyboard suppression on each microphone; actual silence while muted; microphone release after hang-up; speakerphone echo; direct and fallback calls; screen audio; and CPU, latency, and Android battery impact. Synthetic attenuation does not establish parity with Discord or voice quality on real devices.
+
 ## v0.1.6 reliability work
 
 GitHub Actions [run 48492589173](https://github.com/FakeAbid11/BroTalk/actions/runs/48492589173) passed for PR #11 source commit `53ff6a0fbb001eeb26fe45f9b0fd308767c21a66`: web compilation and tests, hosted-service configuration, isolated Windows previews at 1120×760 and 760×560, database migrations and transaction tests, backend type checking, Windows Rust tests and installer packaging, and Android unit tests, lint, and signed APK packaging. Android instrumentation passed all 20 tests on both API 34 and API 35. The main-branch build and backend deployment will run after merge and are required before release publication. The release changes and compatibility rules are recorded in [reliability-v016.md](reliability-v016.md).

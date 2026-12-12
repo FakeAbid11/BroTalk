@@ -1,6 +1,10 @@
 import type { Call, Signal } from "../../../packages/contracts";
 import { bindSessionApi, isSessionError } from "./api";
 import { MicrophoneController, type MicrophoneInput, type MicrophoneState } from "./microphone";
+import {
+  createNoisePipeline, microphoneConstraints, noiseSuppressionPreference, saveNoiseSuppressionPreference,
+  type NoisePipeline, type NoisePipelineFactory, type NoiseSuppressionState,
+} from "./noise-suppression";
 
 export type LiveKitModule = Pick<typeof import("livekit-client"),
   "Room" | "LocalAudioTrack" | "Track" | "TrackEvent" | "RoomEvent">;
@@ -12,6 +16,7 @@ export type MediaState = {
   status: string;
   muted: boolean;
   microphone: MicrophoneState;
+  noiseSuppression: NoiseSuppressionState;
   camera: boolean;
   sharing: boolean;
   receivingScreen: boolean;
@@ -40,6 +45,14 @@ export class CallMedia {
   private microphonePublished?: { input: MicrophoneInput; room: import("livekit-client").Room };
   private microphoneDeviceRevision = 0;
   private microphoneDevice = "";
+  private noiseEnabled = noiseSuppressionPreference();
+  private noiseUnavailable = false;
+  private noisePending = 0;
+  private noiseError = "";
+  private noisePipelines = new Map<MicrophoneInput, NoisePipeline>();
+  private noiseInitializations = new Map<MicrophoneInput, AbortController>();
+  private noiseConfigurations = new Set<AbortController>();
+  private noiseRecovery?: Promise<void>;
   private camera = false;
   private desiredCamera = false;
   private cameraDevice = "";
@@ -55,7 +68,8 @@ export class CallMedia {
   private status = "Connecting directly…";
   constructor(call: Call, me: string, onState: (s: MediaState) => void,
     private loadLiveKit: () => Promise<LiveKitModule> = () => import("livekit-client"),
-    private onEnded: (reason: string) => void = () => {}) {
+    private onEnded: (reason: string) => void = () => {},
+    private loadNoisePipeline: NoisePipelineFactory = createNoisePipeline) {
     this.call = call;
     this.desiredCamera = call.kind === "video";
     this.me = me;
@@ -73,6 +87,12 @@ export class CallMedia {
         status: this.status,
         muted: this.microphone.state.muted,
         microphone: { ...this.microphone.state },
+        noiseSuppression: {
+          enabled: this.noiseEnabled,
+          status: this.noisePending ? "starting" : !this.noiseEnabled ? "off"
+            : this.microphoneInput && this.noisePipelines.has(this.microphoneInput) ? "ai" : "basic",
+          error: this.noiseError,
+        },
         camera: this.camera,
         sharing: !!this.capture,
         // Direct calls reserve a screen receiver before the peer starts sharing.
@@ -88,11 +108,7 @@ export class CallMedia {
   async start() {
     try {
       const audio = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
+        audio: microphoneConstraints(),
         video: false,
       });
       if (this.stopped) {
@@ -102,8 +118,11 @@ export class CallMedia {
       const microphone = audio.getAudioTracks()[0];
       audio.getTracks().filter((track) => track !== microphone).forEach((track) => track.stop());
       if (!microphone) throw new Error("No microphone is available");
-      this.microphoneInput = this.microphone.add(microphone);
-      this.local.addTrack(microphone);
+      const input = this.microphone.add(microphone);
+      this.microphoneInput = input;
+      await this.prepareNoiseSuppression(input);
+      if (this.stopped) return;
+      if (this.microphoneInput === input) this.local.addTrack(input.output);
       await this.microphone.serial(() => this.microphone.apply());
       if (this.stopped) return;
       if (this.desiredCamera) await this.enableCamera(true);
@@ -347,7 +366,7 @@ export class CallMedia {
             if (this.stopped || this.room !== room || publication.source !== sdk.Track.Source.Microphone) return;
             const input = this.microphoneInput;
             if (input && publication.track instanceof sdk.LocalAudioTrack &&
-              (input.publication === publication.track || input.track === publication.track.mediaStreamTrack)) {
+              (input.publication === publication.track || input.output === publication.track.mediaStreamTrack)) {
               this.microphone.setPublication(input, publication.track);
               void this.microphone.refresh();
             }
@@ -419,8 +438,8 @@ export class CallMedia {
     if (this.microphoneRoom === room) {
       this.microphoneRoom = undefined;
       if (this.microphoneInput) {
-        this.local.removeTrack(this.microphoneInput.track);
-        this.microphone.remove(this.microphoneInput);
+        this.local.removeTrack(this.microphoneInput.output);
+        this.removeMicrophone(this.microphoneInput);
         this.microphoneInput = undefined;
       }
     }
@@ -469,6 +488,135 @@ export class CallMedia {
     }
     return this.microphone.setMuted(!this.microphone.state.desiredMuted);
   }
+  private async prepareNoiseSuppression(input: MicrophoneInput) {
+    if (this.stopped || this.noiseUnavailable) return;
+    const initialization = new AbortController();
+    this.noiseInitializations.set(input, initialization);
+    this.noisePending++;
+    this.emit();
+    let pipeline: NoisePipeline | undefined, installed = false, unavailable = false, timedOut = false;
+    let cancelInitialization!: () => void;
+    const cancelled = new Promise<undefined>((resolve) => {
+      cancelInitialization = () => { pipeline?.stop(); resolve(undefined); };
+    });
+    initialization.signal.addEventListener("abort", cancelInitialization, { once: true });
+    const deadline = setTimeout(() => { timedOut = true; initialization.abort(); }, 8000);
+    try {
+      const building = this.loadNoisePipeline(input.track, this.noiseEnabled, initialization.signal, () => {
+        if (this.stopped || this.microphoneInput !== input) return;
+        void this.recoverNoiseSuppression(input);
+      });
+      // A loader that cannot be cancelled still owns and releases its late result.
+      void building.then((pipeline) => { if (initialization.signal.aborted) pipeline?.stop(); }, () => {});
+      pipeline = await Promise.race([building, cancelled]);
+      if (!pipeline) {
+        unavailable = !initialization.signal.aborted;
+        return;
+      }
+      if (this.stopped || initialization.signal.aborted || input.track.readyState === "ended") return;
+      const candidate = pipeline;
+      const configuring = (async () => {
+        await candidate.setMuted(true);
+        while (!initialization.signal.aborted) {
+          const enabled = this.noiseEnabled;
+          await candidate.setEnabled(enabled);
+          if (initialization.signal.aborted) return false;
+          // Keep echo cancellation and gain control; RNNoise performs noise filtering.
+          await input.track.applyConstraints?.({ noiseSuppression: !enabled });
+          if (enabled === this.noiseEnabled) return true;
+        }
+        return false;
+      })();
+      const configured = await Promise.race([configuring, cancelled]);
+      if (!configured || this.stopped || initialization.signal.aborted || input.track.readyState === "ended") return;
+      this.noisePipelines.set(input, pipeline);
+      this.microphone.setOutput(input, pipeline.output, (muted) => candidate.setMuted(muted));
+      installed = true;
+      this.noiseError = "";
+    } catch {
+      unavailable = !initialization.signal.aborted;
+    } finally {
+      clearTimeout(deadline);
+      initialization.signal.removeEventListener("abort", cancelInitialization);
+      if (this.noiseInitializations.get(input) === initialization) this.noiseInitializations.delete(input);
+      if (!installed) {
+        this.noisePipelines.delete(input);
+        pipeline?.stop();
+      }
+      if (!installed && !this.stopped && input.track.readyState !== "ended" && (unavailable || timedOut)) {
+        this.noiseUnavailable = true;
+        this.noiseError = "AI noise suppression is unavailable. Using basic microphone processing.";
+        try { void input.track.applyConstraints?.({ noiseSuppression: true }).catch(() => {}); } catch {}
+      }
+      this.noisePending--;
+      this.emit();
+    }
+  }
+  private removeMicrophone(input: MicrophoneInput) {
+    this.noiseInitializations.get(input)?.abort();
+    this.noiseInitializations.delete(input);
+    this.noisePipelines.get(input)?.stop();
+    this.noisePipelines.delete(input);
+    this.microphone.remove(input);
+  }
+  private recoverNoiseSuppression(input: MicrophoneInput): Promise<void> {
+    if (this.noiseRecovery) return this.noiseRecovery;
+    if (this.stopped || this.microphoneInput !== input) return Promise.resolve();
+    this.noiseUnavailable = true;
+    this.noiseError = "AI noise suppression stopped. Using basic microphone processing.";
+    this.microphone.setActive(input, false);
+    const recovering = this.switchDevice("audioinput", this.microphoneDevice).catch(() => {
+      if (!this.stopped) this.endLocally("Microphone processing could not recover safely");
+    }).finally(() => { if (this.noiseRecovery === recovering) this.noiseRecovery = undefined; });
+    this.noiseRecovery = recovering;
+    return recovering;
+  }
+  async setNoiseSuppression(enabled: boolean) {
+    if (this.stopped) return;
+    this.noiseEnabled = enabled;
+    saveNoiseSuppressionPreference(enabled);
+    this.noiseError = "";
+    const input = this.microphoneInput;
+    const pipeline = input && this.noisePipelines.get(input);
+    if (!input) { this.emit(); return; }
+    if (!pipeline) {
+      if (enabled && this.noiseUnavailable) {
+        this.noiseUnavailable = false;
+        await this.switchDevice("audioinput", this.microphoneDevice);
+      } else this.emit();
+      return;
+    }
+    this.noisePending++;
+    this.emit();
+    try {
+      await this.microphone.serial(async () => {
+        if (this.stopped || this.microphoneInput !== input) return;
+        const configuration = new AbortController();
+        this.noiseConfigurations.add(configuration);
+        const cancelled = new Promise<never>((_, reject) => {
+          configuration.signal.addEventListener("abort", () => reject(new Error("Noise suppression configuration stopped")), { once: true });
+        });
+        const deadline = setTimeout(() => configuration.abort(), 8000);
+        try {
+          const changing = (async () => {
+            await pipeline.setEnabled(this.noiseEnabled);
+            if (configuration.signal.aborted || this.stopped || this.microphoneInput !== input) return;
+            await input.track.applyConstraints?.({ noiseSuppression: !this.noiseEnabled });
+            if (configuration.signal.aborted || this.stopped || this.microphoneInput !== input) return;
+            await this.microphone.apply();
+          })();
+          await Promise.race([changing, cancelled]);
+        } finally {
+          clearTimeout(deadline);
+          this.noiseConfigurations.delete(configuration);
+        }
+      });
+    } catch {
+      if (!this.stopped && this.microphoneInput === input) {
+        await this.recoverNoiseSuppression(input);
+      }
+    } finally { this.noisePending--; this.emit(); }
+  }
   private async publishMicrophone(room: import("livekit-client").Room,
     sdk: LiveKitModule, input: MicrophoneInput) {
     if (this.stopped || this.microphoneRoom !== room || this.microphoneInput !== input) return;
@@ -478,7 +626,7 @@ export class CallMedia {
     }
     // Raw publication constructs an initially unmuted SDK wrapper. Prepare our
     // own user-provided wrapper while unattached, and publish only after mute.
-    const track = new sdk.LocalAudioTrack(input.track, undefined, true);
+    const track = new sdk.LocalAudioTrack(input.output, undefined, true);
     track.on(sdk.TrackEvent.Unmuted, () => this.microphone.guard(input));
     track.on(sdk.TrackEvent.Restarted, () => this.microphone.guard(input));
     await this.microphone.prepare(input, track);
@@ -697,9 +845,11 @@ export class CallMedia {
     }
     this.microphoneDevice = deviceId;
     const revision = kind === "audioinput" ? ++this.microphoneDeviceRevision : 0;
+    // Superseded processors must release their provisional captures immediately.
+    for (const initialization of this.noiseInitializations.values()) initialization.abort();
     const stream = await navigator.mediaDevices.getUserMedia(
       kind === "audioinput"
-        ? { audio: deviceId ? { deviceId: { exact: deviceId } } : true, video: false }
+        ? { audio: microphoneConstraints(deviceId), video: false }
         : { audio: false, video: { deviceId: { exact: deviceId } } },
     );
     const track = stream.getTracks()[0];
@@ -712,36 +862,37 @@ export class CallMedia {
     if (kind === "audioinput") {
       const input = this.microphone.add(track);
       try {
+        await this.prepareNoiseSuppression(input);
         await this.microphone.serial(async () => {
-          if (this.stopped || revision !== this.microphoneDeviceRevision) { this.microphone.remove(input); return; }
+          if (this.stopped || revision !== this.microphoneDeviceRevision) { this.removeMicrophone(input); return; }
           const old = this.microphoneInput, oldPublication = this.microphonePublished;
           try {
             // Keep the previous capture recoverable, but silent, until replacement succeeds.
             if (old) this.microphone.setActive(old, false);
             await this.microphone.apply();
             if (this.stopped || revision !== this.microphoneDeviceRevision) {
-              this.microphone.remove(input);
+              this.removeMicrophone(input);
               if (old) this.microphone.setActive(old, true);
               return;
             }
             this.microphoneInput = input;
-            this.local.addTrack(track);
-            if (this.pc) await this.transceivers[0]?.sender.replaceTrack(track);
+            this.local.addTrack(input.output);
+            if (this.pc) await this.transceivers[0]?.sender.replaceTrack(input.output);
             if (this.microphoneRoom) {
               const sdk = await this.loadLiveKit();
               if (!this.stopped && this.microphoneRoom) await this.publishMicrophone(this.microphoneRoom, sdk, input);
             }
             await this.microphone.apply();
             if (old) {
-              this.microphone.remove(old);
-              this.local.removeTrack(old.track);
-              if (oldPublication) await oldPublication.room.localParticipant.unpublishTrack(old.track).catch(() => {});
+              this.removeMicrophone(old);
+              this.local.removeTrack(old.output);
+              if (oldPublication) await oldPublication.room.localParticipant.unpublishTrack(old.output).catch(() => {});
             }
-            } catch (error) {
-            this.microphone.remove(input);
-            this.local.removeTrack(track);
+          } catch (error) {
+            this.removeMicrophone(input);
+            this.local.removeTrack(input.output);
             if (this.microphoneRoom) {
-              void this.microphoneRoom.localParticipant.unpublishTrack(track).catch(() => {});
+              void this.microphoneRoom.localParticipant.unpublishTrack(input.output).catch(() => {});
             }
             this.microphoneInput = old;
             this.microphonePublished = oldPublication;
@@ -749,7 +900,7 @@ export class CallMedia {
             // Update intent and close capture now; queued SDK work runs after rollback.
             if (!this.switching) void this.microphone.setMuted(true);
             if (old && this.pc) {
-              try { await this.transceivers[0]?.sender.replaceTrack(old.track); }
+              try { await this.transceivers[0]?.sender.replaceTrack(old.output); }
               catch { this.endLocally("Microphone replacement failed safely"); }
             }
             throw error;
@@ -776,6 +927,12 @@ export class CallMedia {
     for (const track of this.cameras) { try { track.stop(); } catch {} }
     this.cameras.clear();
     this.cameraPublished.clear();
+    for (const initialization of this.noiseInitializations.values()) initialization.abort();
+    this.noiseInitializations.clear();
+    for (const configuration of this.noiseConfigurations) configuration.abort();
+    this.noiseConfigurations.clear();
+    for (const pipeline of this.noisePipelines.values()) pipeline.stop();
+    this.noisePipelines.clear();
     this.microphone.close();
     this.microphoneRoom = undefined;
     this.microphonePublished = undefined;

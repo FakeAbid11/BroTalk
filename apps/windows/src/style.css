@@ -937,6 +937,15 @@ main {
   font-size: 12px;
   text-overflow: ellipsis;
 }
+.noise-suppression-toggle {
+  min-height: 32px;
+  padding: 4px 12px;
+  font-size: 12px;
+}
+.noise-suppression-toggle[aria-checked="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
 .microphone-status {
   margin: 8px 0 0;
   color: var(--secondary);
