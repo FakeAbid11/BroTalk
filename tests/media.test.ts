@@ -770,6 +770,79 @@ test("stalled noise constraints time out and recover without reopening a muted m
 });
 
 for (const muted of [false, true]) {
+  test(`processor failure before device adoption preserves ${muted ? "muted" : "unmuted"} intent on gated basic capture`, { timeout: 3000 }, async (t) => {
+    const raw = track("audio"), replacement = track("audio"), output = track("audio"), nextOutput = track("audio"), fake = fakeLiveKit();
+    let selected = raw, state!: MediaState, fail!: () => void, replacing = false, failed = false, stopped = false;
+    const constraints: boolean[] = [];
+    replacement.applyConstraints = async (value) => { constraints.push(!!value?.noiseSuppression); };
+    t.mock.method(devices, "getUserMedia", async () => stream(selected));
+    t.mock.method(globalThis, "fetch", async () => Response.json({ url: "wss://example.invalid", token: "test" }));
+    const candidate: NoisePipeline = {
+      output: nextOutput,
+      async setEnabled() { if (stopped) throw new Error("Noise suppression is unavailable"); },
+      async setMuted() { if (stopped) throw new Error("Noise suppression is unavailable"); },
+      stop() { stopped = true; nextOutput.enabled = false; nextOutput.stop(); },
+    };
+    const factory: NoisePipelineFactory = async (source, _enabled, _signal, failure) => {
+      if (source === raw) return fakeNoisePipeline(output);
+      fail = () => { candidate.stop(); failure(); };
+      return candidate;
+    };
+    const media = new CallMedia({ ...call, transport: "livekit" }, "me", (next) => {
+      state = next;
+      // Preparation emits after installing its output, immediately before adoption queues.
+      if (replacing && !failed && next.noiseSuppression.status !== "starting") {
+        failed = true;
+        assert.equal(replacement.enabled, false, "a provisional capture is still gated");
+        fail();
+        assert.equal(replacement.enabled, false, "basic fallback cannot open the provisional source");
+      }
+    }, async () => fake.sdk, () => {}, factory);
+    try {
+      await media.start();
+      if (muted) await media.toggleMute();
+      selected = replacement;
+      replacing = true;
+      await media.switchDevice("audioinput", "second");
+      assert.equal(failed, true);
+      assert.equal(state.noiseSuppression.status, "basic");
+      assert.equal(state.microphone.desiredMuted, muted);
+      assert.equal(state.muted, muted);
+      assert.equal(replacement.enabled, !muted);
+      assert.equal(nextOutput.readyState, "ended");
+      assert.equal(raw.readyState, "ended");
+      assert.equal(output.readyState, "ended");
+      assert.equal(fake.rooms[0].published[0].mediaStreamTrack, replacement);
+      assert.equal(constraints.at(-1), true, "basic noise processing is restored before adoption");
+    } finally { media.stop(); }
+  });
+
+  test(`processor failure during initialization preserves ${muted ? "muted" : "unmuted"} intent on basic capture`, { timeout: 3000 }, async (t) => {
+    const raw = track("audio"), output = track("audio"), fake = fakeLiveKit();
+    let state!: MediaState, failure!: () => void;
+    t.mock.method(devices, "getUserMedia", async () => stream(raw));
+    t.mock.method(globalThis, "fetch", async () => Response.json({ url: "wss://example.invalid", token: "test" }));
+    const factory: NoisePipelineFactory = async (_source, _enabled, _signal, failed) => {
+      failure = failed;
+      return {
+        ...fakeNoisePipeline(output),
+        async setMuted() { output.stop(); failure(); throw new Error("Noise suppression stopped"); },
+      };
+    };
+    const media = new CallMedia({ ...call, transport: "livekit" }, "me", (next) => { state = next; }, async () => fake.sdk, () => {}, factory);
+    try {
+      if (muted) await media.toggleMute();
+      await media.start();
+      assert.equal(state.noiseSuppression.status, "basic");
+      assert.match(state.noiseSuppression.error, /unavailable/);
+      assert.equal(state.microphone.desiredMuted, muted);
+      assert.equal(state.muted, muted);
+      assert.equal(raw.enabled, !muted);
+      assert.equal(output.readyState, "ended");
+      assert.equal(fake.rooms[0].published[0].mediaStreamTrack, raw);
+    } finally { media.stop(); }
+  });
+
   test(`runtime processor failure preserves ${muted ? "muted" : "unmuted"} microphone intent on basic fallback`, { timeout: 3000 }, async (t) => {
     const raw = track("audio"), replacement = track("audio"), output = track("audio"), fake = fakeLiveKit();
     let selected = raw, state!: MediaState, fail!: () => void, complete!: () => void, builds = 0, stopped = false;

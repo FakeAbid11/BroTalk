@@ -50,6 +50,7 @@ export class CallMedia {
   private noisePending = 0;
   private noiseError = "";
   private noisePipelines = new Map<MicrophoneInput, NoisePipeline>();
+  private provisionalMicrophones = new Set<MicrophoneInput>();
   private noiseInitializations = new Map<MicrophoneInput, AbortController>();
   private noiseConfigurations = new Set<AbortController>();
   private noiseRecovery?: Promise<void>;
@@ -119,10 +120,16 @@ export class CallMedia {
       audio.getTracks().filter((track) => track !== microphone).forEach((track) => track.stop());
       if (!microphone) throw new Error("No microphone is available");
       const input = this.microphone.add(microphone);
+      this.provisionalMicrophones.add(input);
+      this.microphone.setActive(input, false);
       this.microphoneInput = input;
       await this.prepareNoiseSuppression(input);
       if (this.stopped) return;
-      if (this.microphoneInput === input) this.local.addTrack(input.output);
+      if (this.microphoneInput === input) {
+        this.provisionalMicrophones.delete(input);
+        this.microphone.setActive(input, true);
+        this.local.addTrack(input.output);
+      }
       await this.microphone.serial(() => this.microphone.apply());
       if (this.stopped) return;
       if (this.desiredCamera) await this.enableCamera(true);
@@ -504,14 +511,35 @@ export class CallMedia {
     const deadline = setTimeout(() => { timedOut = true; initialization.abort(); }, 8000);
     try {
       const building = this.loadNoisePipeline(input.track, this.noiseEnabled, initialization.signal, () => {
-        if (this.stopped || this.microphoneInput !== input) return;
+        if (this.stopped || captureEnded()) return;
+        if (!installed) {
+          unavailable = true;
+          initialization.abort();
+          return;
+        }
+        if (this.provisionalMicrophones.has(input)) {
+          // A replacement can fail after preparation but before it owns a sender.
+          // Detach its stopped command channel while its raw source stays gated.
+          this.microphone.setOutput(input, input.track);
+          this.noisePipelines.delete(input);
+          pipeline?.stop();
+          this.noiseUnavailable = true;
+          this.noiseError = "AI noise suppression stopped. Using basic microphone processing.";
+          try { void input.track.applyConstraints?.({ noiseSuppression: true }).catch(() => {}); } catch {}
+          this.emit();
+          return;
+        }
+        if (this.microphoneInput !== input) {
+          input.processorMuted = undefined;
+          return;
+        }
         void this.recoverNoiseSuppression(input);
       });
       // A loader that cannot be cancelled still owns and releases its late result.
       void building.then((pipeline) => { if (initialization.signal.aborted) pipeline?.stop(); }, () => {});
       pipeline = await Promise.race([building, cancelled]);
       if (!pipeline) {
-        unavailable = !initialization.signal.aborted;
+        unavailable ||= !initialization.signal.aborted;
         return;
       }
       if (this.stopped || initialization.signal.aborted || captureEnded()) return;
@@ -534,8 +562,9 @@ export class CallMedia {
       this.microphone.setOutput(input, pipeline.output, (muted) => candidate.setMuted(muted));
       installed = true;
       this.noiseError = "";
-    } catch {
-      unavailable = !initialization.signal.aborted;
+    } catch (error) {
+      if (!initialization.signal.aborted) console.warn("AI noise suppression setup failed:", error);
+      unavailable ||= !initialization.signal.aborted;
     } finally {
       clearTimeout(deadline);
       initialization.signal.removeEventListener("abort", cancelInitialization);
@@ -554,6 +583,7 @@ export class CallMedia {
     }
   }
   private removeMicrophone(input: MicrophoneInput) {
+    this.provisionalMicrophones.delete(input);
     this.noiseInitializations.get(input)?.abort();
     this.noiseInitializations.delete(input);
     this.noisePipelines.get(input)?.stop();
@@ -865,6 +895,8 @@ export class CallMedia {
     }
     if (kind === "audioinput") {
       const input = this.microphone.add(track);
+      this.provisionalMicrophones.add(input);
+      this.microphone.setActive(input, false);
       try {
         await this.prepareNoiseSuppression(input);
         await this.microphone.serial(async () => {
@@ -880,6 +912,8 @@ export class CallMedia {
               return;
             }
             this.microphoneInput = input;
+            this.provisionalMicrophones.delete(input);
+            this.microphone.setActive(input, true);
             this.local.addTrack(input.output);
             if (this.pc) await this.transceivers[0]?.sender.replaceTrack(input.output);
             if (this.microphoneRoom) {
@@ -937,6 +971,7 @@ export class CallMedia {
     this.noiseConfigurations.clear();
     for (const pipeline of this.noisePipelines.values()) pipeline.stop();
     this.noisePipelines.clear();
+    this.provisionalMicrophones.clear();
     this.microphone.close();
     this.microphoneRoom = undefined;
     this.microphonePublished = undefined;

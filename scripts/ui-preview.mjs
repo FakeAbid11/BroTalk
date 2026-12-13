@@ -71,6 +71,9 @@ async function openFixture(viewport, mode = "friends") {
   page.on("console", (message) => {
     if (["error", "warning"].includes(message.type())) browserDiagnostics.push({ mode, type: message.type(), text: message.text() });
   });
+  page.on("requestfailed", (request) => {
+    if (/noise|rnnoise/i.test(request.url())) browserDiagnostics.push({ mode, type: "requestfailed", text: `${request.url()} ${request.failure()?.errorText || ""}` });
+  });
   const snapshot = {
     me: { ...people[0], owner: true }, people, blocks: [blocked], blocked_profiles: [{ id: blocked, username: "Mira" }],
     unread: { [friend]: 2 }, calls: mode === "call-unowned" ? [{ ...call }] : mode.startsWith("incoming") ? [{ ...call, caller: friend, callee: me, status: "ringing", created_at: new Date().toISOString() }] : [],
@@ -490,7 +493,15 @@ try {
       const { context, page, fixture } = await openFixture(viewport, "noise");
       await startFixtureCall(page, fixture);
       const suppression = page.getByRole("switch", { name: "AI noise suppression", exact: true });
-      await page.getByText("AI noise suppression: On (AI)", { exact: true }).waitFor();
+      const aiStatus = page.getByText("AI noise suppression: On (AI)", { exact: true });
+      await aiStatus.waitFor({ timeout: 12000 }).catch(async () => {
+        const currentState = await page.evaluate(() => ({
+          status: document.querySelector("[data-noise-suppression]")?.getAttribute("data-noise-suppression"),
+          statusText: document.querySelector(".microphone-status")?.textContent,
+          errorText: document.querySelector(".call-error")?.textContent,
+        }));
+        throw new Error(`AI suppression startup state ${JSON.stringify(currentState)}; browser diagnostics ${JSON.stringify(browserDiagnostics.filter((entry) => entry.mode === "noise"))}`);
+      });
       assert.equal(await suppression.getAttribute("aria-checked"), "true", "AI suppression is enabled by default");
       await inViewport(suppression, "Noise suppression switch");
       const filteredRms = await outgoingMicrophoneRms(page);

@@ -15,12 +15,12 @@ export async function createBrowserNoisePipeline(
   const pending = new Map<number, { resolve: () => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
   let startupTimer: ReturnType<typeof setTimeout> | undefined;
   let startupStage = "loading worklet";
-  const stop = () => {
+  const stop = (reason = new Error("Noise suppression stopped")) => {
     if (stopped) return;
     stopped = true;
     clearTimeout(startupTimer);
-    rejectStopped(new Error("Noise suppression stopped"));
-    rejectReady?.(new Error("Noise suppression stopped"));
+    rejectStopped(reason);
+    rejectReady?.(reason);
     signal.removeEventListener("abort", stop);
     if (node) {
       node.port.onmessage = null;
@@ -39,14 +39,18 @@ export async function createBrowserNoisePipeline(
     context.onstatechange = null;
     try { void context.close().catch(() => {}); } catch {}
   };
-  const fail = () => {
+  const fail = (reason: Error) => {
     if (stopped) return;
     const wasStarted = started;
-    stop();
-    if (wasStarted && !signal.aborted) failed();
+    stop(reason);
+    if (wasStarted && !signal.aborted) failed(reason.message);
   };
   signal.addEventListener("abort", stop, { once: true });
-  startupTimer = setTimeout(() => { console.warn("AI noise suppression startup timed out:", startupStage); stop(); }, 8000);
+  startupTimer = setTimeout(() => {
+    const error = new Error(`Noise suppression startup timed out while ${startupStage}`);
+    console.warn(error.message);
+    stop(error);
+  }, 8000);
   try {
     if (signal.aborted || context.sampleRate !== 48000) { stop(); return undefined; }
     await Promise.race([context.audioWorklet.addModule(workletUrl), interrupted]);
@@ -62,14 +66,14 @@ export async function createBrowserNoisePipeline(
         if (event.data?.type === "ready") { ready = true; rejectReady = undefined; resolve(); }
         if (event.data?.type === "failed") {
           console.warn("AI noise suppression processor stopped:", event.data.reason);
-          fail();
+          fail(new Error(event.data.reason || "Audio worklet processor stopped"));
         }
         if (event.data?.type === "configured") {
           const job = pending.get(event.data.id);
           if (job) { clearTimeout(job.timer); pending.delete(event.data.id); job.resolve(); }
         }
       };
-      node!.onprocessorerror = fail;
+      node!.onprocessorerror = () => fail(new Error("Audio worklet processor error"));
     });
     destination = context.createMediaStreamDestination();
     const output = destination.stream.getAudioTracks()[0];
@@ -110,7 +114,9 @@ export async function createBrowserNoisePipeline(
       stop,
     };
   } catch (error) {
-    if (!signal.aborted) console.warn("AI noise suppression could not start:", error);
-    stop(); return undefined;
+    if (signal.aborted) { stop(); return undefined; }
+    console.warn("AI noise suppression could not start:", error);
+    stop(error instanceof Error ? error : new Error(String(error)));
+    throw error;
   }
 }

@@ -26,7 +26,10 @@ export function saveNoiseSuppressionPreference(enabled: boolean) {
 }
 
 export const createNoisePipeline: NoisePipelineFactory = async (source, enabled, signal, failed) => {
-  if (typeof AudioContext === "undefined" || typeof AudioWorkletNode === "undefined") return undefined;
+  if (typeof AudioContext === "undefined" || typeof AudioWorkletNode === "undefined") {
+    console.warn("AI noise suppression is unavailable because AudioWorklet is not supported");
+    return undefined;
+  }
   const [{ createBrowserNoisePipeline }, { default: workletUrl }] = await Promise.all([
     import("./noise-suppression-browser"), import("./rnnoise-worklet.ts?worker&url"),
   ]);
