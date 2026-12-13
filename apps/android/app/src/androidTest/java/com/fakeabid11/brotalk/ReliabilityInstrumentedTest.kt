@@ -5,8 +5,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
-import android.app.KeyguardManager
-import android.os.PowerManager
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.lifecycle.Lifecycle
@@ -342,31 +340,13 @@ class ReliabilityInstrumentedTest {
             else -> JSONObject()
         }}
         launch(peer=true)
-        lateinit var activity: MainActivity
-        scenario!!.onActivity {activity=it}
-        val device=UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
-        device.wakeUp()
-        device.executeShellCommand("wm dismiss-keyguard")
-        device.click(device.displayWidth/2,device.displayHeight/2)
-        var readiness="window focus"
-        try {
-            compose.waitUntil(30_000){activity.windowFocused}
-            readiness="visible message"
-            compose.waitUntil(30_000){runCatching {compose.onNodeWithText("Read me").assertIsDisplayed()}.isSuccess}
-        } catch(failure:ComposeTimeoutException) {
-            runCatching {capture("read-readiness-timeout")}
-            val tree=runCatching {compose.onRoot().fetchSemanticsNode().toString()}.getOrDefault("Semantics unavailable")
-            val window=runCatching {activity.window.decorView.hasWindowFocus()}.getOrDefault(false)
-            val root=runCatching {activity.window.decorView.rootView.hasWindowFocus()}.getOrDefault(false)
-            val lifecycle=runCatching {activity.lifecycle.currentState}.getOrDefault(Lifecycle.State.DESTROYED)
-            val keyguard=runCatching {(context.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked}.getOrDefault(true)
-            val interactive=runCatching {(context.getSystemService(Context.POWER_SERVICE) as PowerManager).isInteractive}.getOrDefault(false)
-            val windows=runCatching {device.executeShellCommand("dumpsys window | grep -E 'mCurrentFocus|mFocusedApp|mObscuringWindow'")}.getOrDefault("Window service unavailable")
-            throw AssertionError("Read readiness failed at $readiness: focused=${activity.windowFocused}, decor=$window, root=$root, lifecycle=$lifecycle, keyguard=$keyguard, interactive=$interactive, attempts=${attempts.get()}, requests=$requests\n$windows\n$tree",failure)
-        }
+        scenario!!.onActivity {it.onWindowFocusChanged(false)}
+        compose.waitUntil(5_000){compose.onAllNodesWithText("Read me").fetchSemanticsNodes().isNotEmpty()}
+        assertEquals(0,attempts.get())
+        scenario!!.onActivity {it.onWindowFocusChanged(true)}
         try {compose.waitUntil(8_000){attempts.get()>=2}}
         catch(failure:ComposeTimeoutException){
-            throw AssertionError("Read retry did not finish: attempts=${attempts.get()}, focused=${activity.windowFocused}, requests=$requests, lastRead=${Conversations.get("actor","friend").lastRead}",failure)
+            throw AssertionError("Read retry did not finish: attempts=${attempts.get()}, requests=$requests, lastRead=${Conversations.get("actor","friend").lastRead}",failure)
         }
         compose.onNodeWithText("Read me").assertIsDisplayed()
     }

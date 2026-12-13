@@ -5,6 +5,8 @@ import android.content.Intent
 import android.Manifest
 import android.content.pm.PackageManager
 import android.media.AudioManager
+import android.media.AudioFormat
+import android.media.MediaRecorder
 import android.media.projection.MediaProjection
 import android.os.Build
 import androidx.compose.runtime.getValue
@@ -13,8 +15,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import io.livekit.android.LiveKit
+import io.livekit.android.LiveKitOverrides
+import io.livekit.android.AudioOptions
 import io.livekit.android.RoomOptions
 import io.livekit.android.audio.AudioBufferCallbackDispatcher
+import io.livekit.android.audio.AudioBufferCallback
 import io.livekit.android.audio.ScreenAudioCapturer
 import io.livekit.android.events.RoomEvent
 import io.livekit.android.events.collect
@@ -22,6 +27,7 @@ import io.livekit.android.renderer.SurfaceViewRenderer
 import io.livekit.android.room.Room
 import io.livekit.android.room.track.Track
 import io.livekit.android.room.track.LocalVideoTrackOptions
+import io.livekit.android.room.track.LocalAudioTrackOptions
 import io.livekit.android.room.track.VideoCaptureParameter
 import io.livekit.android.room.track.screencapture.ScreenCaptureParams
 import kotlinx.coroutines.*
@@ -73,6 +79,13 @@ internal class CallEngine(private val context: Context, val id: String, private 
     var status by mutableStateOf("Connecting directly…"); private set
     internal var microphoneState by mutableStateOf(MicrophoneState.Unmuting); private set
     val muted: Boolean get() = microphoneState == MicrophoneState.Muted
+    private val audioPreferences = context.getSharedPreferences("brotalk_audio", Context.MODE_PRIVATE)
+    var noiseCancellationEnabled by mutableStateOf(audioPreferences.getBoolean("noise_suppression", true)); private set
+    var noiseSuppressionStatus by mutableStateOf(if (noiseCancellationEnabled) NoiseSuppressionStatus.Starting else NoiseSuppressionStatus.Disabled); private set
+    private val noiseProcessor: MicrophoneNoiseSuppression = MicrophoneNoiseSuppression(noiseCancellationEnabled, onStatus = {
+        scope.launch { noiseSuppressionStatus = currentNoiseStatus() }
+    })
+    private var noiseCallback: AudioBufferCallback? = null
     private var microphoneOpen = false
     private val microphone = MicrophoneController(scope,
         onState = { microphoneState = it },
@@ -105,7 +118,15 @@ internal class CallEngine(private val context: Context, val id: String, private 
             applyAudioRoute()
             LiveKit.init(context)
             egl=EglBase.create()
-            adm=JavaAudioDeviceModule.builder(context).setAudioBufferCallback(directAudio).createAudioDeviceModule()
+            noiseProcessor.reset()
+            noiseCallback = noiseProcessor.newCallback()
+            directAudio.bufferCallback = noiseCallback
+            adm=JavaAudioDeviceModule.builder(context)
+                .setInputSampleRate(48_000).setUseStereoInput(false).setAudioFormat(AudioFormat.ENCODING_PCM_16BIT)
+                .setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+                .setUseHardwareAcousticEchoCanceler(Build.VERSION.SDK_INT >= 29)
+                .setUseHardwareNoiseSuppressor(Build.VERSION.SDK_INT >= 29)
+                .setAudioBufferCallback(directAudio).createAudioDeviceModule()
             adm!!.setMicrophoneMute(true)
             factory=PeerConnectionFactory.builder().setAudioDeviceModule(adm)
                 .setVideoEncoderFactory(DefaultVideoEncoderFactory(egl!!.eglBaseContext,true,true))
@@ -133,7 +154,10 @@ internal class CallEngine(private val context: Context, val id: String, private 
                 // Read receivers from the negotiated slots after setRemoteDescription completes.
                 override fun onTrack(transceiver: RtpTransceiver?) {}
             }) ?: throw IllegalStateException("Could not create media connection")
-            audioSource=factory!!.createAudioSource(MediaConstraints())
+            audioSource=factory!!.createAudioSource(MediaConstraints().apply {
+                optional.addAll(listOf("googEchoCancellation", "googAutoGainControl", "googHighpassFilter",
+                    "googNoiseSuppression", "googTypingNoiseDetection").map { MediaConstraints.KeyValuePair(it, "true") })
+            })
             audio=factory!!.createAudioTrack("microphone",audioSource)
             microphone.replace(directMicrophone(adm!!, audio!!))
             if(stopped)return
@@ -254,7 +278,16 @@ internal class CallEngine(private val context: Context, val id: String, private 
     private suspend fun connectFallback() {
         run {
             val credentials=request("call_token",obj("id" to id)) as JSONObject
-                val r=LiveKit.create(context,RoomOptions(adaptiveStream=true,dynacast=true));room=r
+            noiseProcessor.reset()
+            noiseCallback = noiseProcessor.newCallback()
+            val r=LiveKit.create(context,
+                RoomOptions(adaptiveStream=true,dynacast=true,audioTrackCaptureDefaults=LocalAudioTrackOptions(
+                    noiseSuppression=true,echoCancellation=true,autoGainControl=true,highPassFilter=true,typingNoiseDetection=true)),
+                LiveKitOverrides(audioOptions=AudioOptions(javaAudioDeviceModuleCustomizer={ builder ->
+                    // Keep LiveKit's dispatcher: local tracks install our filter through it.
+                    builder.setInputSampleRate(48_000).setUseStereoInput(false).setAudioFormat(AudioFormat.ENCODING_PCM_16BIT)
+                })))
+            room=r
             r.setMicrophoneMute(true)
             scope.launch { r.events.collect { event ->
                 if(stopped || room!==r)return@collect
@@ -309,6 +342,14 @@ internal class CallEngine(private val context: Context, val id: String, private 
     }
     fun flipCamera(){if(stopped)return;cameraCapturer?.switchCamera(null); (room?.localParticipant?.getTrackPublication(Track.Source.CAMERA)?.track as? io.livekit.android.room.track.LocalVideoTrack)?.switchCamera()}
     fun toggleMute(){if(stopped)return;error="";microphone.toggle()}
+    fun setNoiseCancellation(enabled: Boolean) {
+        if (stopped) return
+        noiseCancellationEnabled = enabled
+        audioPreferences.edit().putBoolean("noise_suppression", enabled).apply()
+        noiseProcessor.setEnabled(enabled)
+        noiseSuppressionStatus = noiseProcessor.status
+    }
+    private fun currentNoiseStatus(): NoiseSuppressionStatus = noiseProcessor.status
 
     private fun directMicrophone(module: JavaAudioDeviceModule, track: AudioTrack) = GatedMicrophoneEndpoint(
         current = { !stopped && adm===module && audio===track },
@@ -347,11 +388,13 @@ internal class CallEngine(private val context: Context, val id: String, private 
         // The SDK mixes device audio after microphone zeroing. Detach the mixer until
         // unmute has completed so delayed publication cannot send shared audio either.
         val callback=screenAudio.takeIf { microphoneOpen }
-        directAudio.bufferCallback=callback
+        noiseProcessor.setCaptureOpen(microphoneOpen)
+        noiseProcessor.mixer=callback
+        directAudio.bufferCallback=noiseCallback
         (room?.localParticipant?.getTrackPublication(Track.Source.MICROPHONE)?.track as? io.livekit.android.room.track.LocalAudioTrack)?.let { fallbackMicrophones += it }
         // Reconnect temporarily removes publications. Retained tracks still give
         // access to the room's shared callback dispatcher during that interval.
-        fallbackMicrophones.forEach { it.setAudioBufferCallback(callback) }
+        fallbackMicrophones.forEach { it.setAudioBufferCallback(noiseCallback) }
     }
 
     private fun endForUnsafeMicrophone() {
@@ -427,8 +470,7 @@ internal class CallEngine(private val context: Context, val id: String, private 
     }
     fun hangup(onEnded: () -> Unit = {}) { stop(); terminal(""); onEnded() }
     private fun stopScreenAudio(){
-        directAudio.bufferCallback=null
-        fallbackMicrophones.forEach { it.setAudioBufferCallback(null) }
+        noiseProcessor.mixer=null
         if(Build.VERSION.SDK_INT>=29)runCatching{screenAudio?.releaseAudioResources()}
         screenAudio=null;sharingAudio=false
     }
@@ -448,7 +490,7 @@ internal class CallEngine(private val context: Context, val id: String, private 
     }
     override fun stop(){
         if(stopped)return
-        stopped=true;microphone.close();microphoneOpen=false;scope.cancel()
+        stopped=true;microphone.close();microphoneOpen=false;noiseProcessor.close();scope.cancel()
         runCatching { adm?.setMicrophoneMute(true) };runCatching { room?.setMicrophoneMute(true) }
         runCatching { room?.disconnect() }
         runCatching { releaseDirect() }

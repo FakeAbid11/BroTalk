@@ -3,8 +3,11 @@ package com.fakeabid11.brotalk
 import android.Manifest
 import android.app.Activity
 import android.content.pm.PackageManager
+import android.graphics.Outline
 import android.media.projection.MediaProjectionManager
 import android.os.Build
+import android.view.View
+import android.view.ViewOutlineProvider
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -21,6 +24,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -46,6 +50,8 @@ private val CallSecondary = BroTalkColors.Secondary
 private val CallAccent = BroTalkColors.Accent
 private val CallDanger = BroTalkColors.Danger
 private val CallSharing = BroTalkColors.Positive
+private val CallVideoCornerRadius = 12.dp
+private val CallPreviewCornerRadius = 8.dp
 
 private enum class CallSheet { More, Share }
 private class CallLifetime { var alive = true }
@@ -350,6 +356,21 @@ internal fun CallHost(
                         Text("Speaker", modifier = Modifier.weight(1f).padding(horizontal = 16.dp))
                         Switch(checked = current.speaker, onCheckedChange = { if (isCurrent(current)) current.toggleSpeaker() }, enabled = enabled, modifier = Modifier.semantics { contentDescription = "Speaker" })
                     }
+                    Row(Modifier.fillMaxWidth().heightIn(min = 72.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.GraphicEq, null, tint = CallSecondary)
+                        Column(Modifier.weight(1f).padding(horizontal = 16.dp)) {
+                            Text("AI noise suppression", style = MaterialTheme.typography.bodyLarge)
+                            Text(when (current.noiseSuppressionStatus) {
+                                NoiseSuppressionStatus.Active -> "Reducing microphone background noise"
+                                NoiseSuppressionStatus.Starting -> if (current.muted) "Ready when your microphone is on" else "Starting…"
+                                NoiseSuppressionStatus.Basic -> "AI unavailable · using basic processing"
+                                NoiseSuppressionStatus.Disabled -> "AI off · basic processing remains"
+                            }, color = CallSecondary, style = MaterialTheme.typography.bodySmall)
+                        }
+                        Switch(checked = current.noiseCancellationEnabled,
+                            onCheckedChange = { if (isCurrent(current)) current.setNoiseCancellation(it) },
+                            enabled = enabled, modifier = Modifier.semantics { contentDescription = "AI noise suppression" })
+                    }
                     OutlinedButton(
                         onClick = { if (isCurrent(current)) current.flipCamera() },
                         enabled = enabled && current.camera && !cameraBusy,
@@ -478,10 +499,10 @@ private fun RingingCall(name: String, incoming: Boolean, video: Boolean, busy: B
 
 @Composable
 private fun CallVideoStage(engine: CallEngine?, name: String, fillCamera: Boolean, modifier: Modifier) {
-    BoxWithConstraints(modifier.background(Color.Black)) {
+    BoxWithConstraints(modifier.clip(RoundedCornerShape(CallVideoCornerRadius)).background(Color.Black)) {
         if (engine != null && !engine.isStopped) {
             key(engine, engine.transport, engine.renderVersion, false, fillCamera, engine.remoteSharing) {
-                CallVideoSurface(engine, false, fillCamera && !engine.remoteSharing, Modifier.fillMaxSize())
+                CallVideoSurface(engine, false, fillCamera && !engine.remoteSharing, Modifier.fillMaxSize(), CallVideoCornerRadius)
             }
             if (engine.remoteSharing) {
                 Surface(modifier = Modifier.align(Alignment.TopStart).padding(12.dp), color = CallPanelColor.copy(alpha = .92f), shape = RoundedCornerShape(8.dp)) {
@@ -495,9 +516,10 @@ private fun CallVideoStage(engine: CallEngine?, name: String, fillCamera: Boolea
                 val ratio = if (maxHeight < 240.dp) 4f / 3f else 3f / 4f
                 val previewWidth = (maxWidth * .28f).coerceIn(88.dp, 144.dp).coerceAtMost(maxHeight * .46f * ratio)
                 val previewHeight = previewWidth / ratio
-                Box(Modifier.align(Alignment.TopEnd).padding(12.dp).size(previewWidth, previewHeight).background(CallPanelColor).border(1.dp, BroTalkColors.Border)) {
+                val previewShape = RoundedCornerShape(CallPreviewCornerRadius)
+                Box(Modifier.align(Alignment.TopEnd).padding(12.dp).size(previewWidth, previewHeight).clip(previewShape).background(CallPanelColor).border(1.dp, BroTalkColors.Border, previewShape)) {
                     key(engine, engine.transport, engine.renderVersion, true) {
-                        CallVideoSurface(engine, true, false, Modifier.fillMaxSize())
+                        CallVideoSurface(engine, true, false, Modifier.fillMaxSize(), CallPreviewCornerRadius)
                     }
                     Text("You", color = BroTalkColors.Text, style = MaterialTheme.typography.labelSmall, modifier = Modifier.align(Alignment.BottomStart).background(Color.Black.copy(alpha = .6f)).padding(horizontal = 8.dp, vertical = 4.dp))
                 }
@@ -534,16 +556,27 @@ private fun CallAvatar(name: String, size: Dp) {
 }
 
 @Composable
-private fun CallVideoSurface(engine: CallEngine, local: Boolean, fillCamera: Boolean, modifier: Modifier) {
+private fun CallVideoSurface(engine: CallEngine, local: Boolean, fillCamera: Boolean, modifier: Modifier, cornerRadius: Dp) {
     val binding = remember { RendererBinding() }
+    val radiusPx = with(LocalDensity.current) { cornerRadius.toPx() }
+    val roundedOutline = remember(radiusPx) {
+        object : ViewOutlineProvider() {
+            override fun getOutline(view: View, outline: Outline) {
+                outline.setRoundRect(0, 0, view.width, view.height, radiusPx)
+            }
+        }
+    }
     AndroidView(
         factory = { context ->
             SurfaceViewRenderer(context).also { renderer ->
+                // The native video surface also needs its own clip, beyond Compose's frame.
+                renderer.clipToOutline = true
                 // Native SurfaceView ordering must be set before attaching the renderer.
                 renderer.setZOrderMediaOverlay(local)
                 binding.release = engine.attach(renderer, local, fillCamera)
             }
         },
+        update = { renderer -> renderer.outlineProvider = roundedOutline },
         modifier = modifier,
     )
     DisposableEffect(binding) {

@@ -1,5 +1,13 @@
 # Verification record
 
+## v0.1.7 call video and audio changes
+
+PR [#12](https://github.com/FakeAbid11/BroTalk/pull/12) adds Android video frame rounding and default-on, device-persisted RNNoise microphone suppression on Android and Windows, described in [call-audio.md](call-audio.md). The release uses Android version code 8 so it updates existing installations signed with the current key.
+
+GitHub Actions [run 49080182505](https://github.com/FakeAbid11/BroTalk/actions/runs/49080182505) passed for PR source commit `c0287e9`. It covers web and backend checks, Windows tests and installer build, Android unit tests, lint and release APK, and native instrumentation on API 34 and 35. No builds or tests ran on the development laptop. Windows checks exercise microphone startup, mute, replacement and cleanup, plus the bundled WebAssembly model under the application CSP at both existing window sizes. The Android read-retry test uses an explicit focus transition for the headless emulator, while a separate focus-gating test verifies that read receipts wait until focus returns.
+
+Physical checks remain separate: live video corner rendering; speech clarity and fan/keyboard suppression on each microphone; actual silence while muted; microphone release after hang-up; speakerphone echo; direct and fallback calls; screen audio; and CPU, latency, and Android battery impact. Synthetic attenuation does not establish parity with Discord or voice quality on real devices.
+
 ## v0.1.6 reliability work
 
 GitHub Actions [run 48492589173](https://github.com/FakeAbid11/BroTalk/actions/runs/48492589173) passed for PR #11 source commit `53ff6a0fbb001eeb26fe45f9b0fd308767c21a66`: web compilation and tests, hosted-service configuration, isolated Windows previews at 1120×760 and 760×560, database migrations and transaction tests, backend type checking, Windows Rust tests and installer packaging, and Android unit tests, lint, and signed APK packaging. Android instrumentation passed all 20 tests on both API 34 and API 35. The main-branch build and backend deployment will run after merge and are required before release publication. The release changes and compatibility rules are recorded in [reliability-v016.md](reliability-v016.md).

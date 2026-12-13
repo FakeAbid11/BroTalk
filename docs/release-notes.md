@@ -1,13 +1,11 @@
-BroTalk v0.1.6 fixes call recovery, camera cleanup, account isolation, message synchronization, read receipts, and dialog feedback on Android and Windows. The graphite/periwinkle appearance and navigation stay familiar. Android version code is 7; install this APK over your existing app using the same signing identity.
+BroTalk v0.1.7 reduces microphone background noise on Android and Windows and rounds the corners of Android call video. You can install the signed Android APK (version code 8) over your existing app.
 
-- Android calls belong to the foreground service so normal backgrounding and screen recreation retain the call and its media settings. A full process restart cleans up only that device's interrupted call without reopening capture.
-- Windows camera changes release provisional tracks on failure or hang-up. Selecting a camera while it is off keeps capture closed. Restarting never reopens capture or adopts a call on another device.
-- Temporary fallback failures retry at most three times within 30 seconds. Hang-up stops local media immediately and retries server cleanup within ten seconds.
-- Logout clears account-owned state immediately, including offline. Delayed requests cannot update a different account or conversation; failed sends keep their original IDs and newer drafts.
-- Message catch-up walks ascending pages without skipping long reconnect gaps. Read receipts acknowledge displayed incoming messages and advance monotonically, including timestamp ties.
-- Blocked lists show usernames. Dialog errors stay in the active dialog, friend search rejects stale results, and Windows dialogs use native modal keyboard focus.
+- Android's main call video frame has 12 dp rounded corners and its local preview has 8 dp rounded corners.
+- **AI noise suppression** uses RNNoise on your device and is on by default. During a call, open **More** on Android or use the switch beside the call controls on Windows. Each device remembers your choice. Basic microphone processing stays active when you turn the filter off.
+- Call status shows filter startup, active processing, basic fallback, or an intentionally disabled filter.
+- Windows keeps shared device audio on its separate track. Android filters microphone samples before mixing optional shared device audio.
 
-Verification runs in GitHub Actions, including isolated Windows interface checks, database migration/receipt tests, and Android API 34/35 instrumentation with fake media adapters. CI results and remaining physical checks are recorded separately in the [verification record](https://github.com/FakeAbid11/BroTalk/blob/main/docs/verification.md). Actual microphone silence, camera release, locked-screen acceptance, and screen-sharing consent still need a real phone/laptop check.
+GitHub Actions builds and tests both apps. [Physical device checks](https://github.com/FakeAbid11/BroTalk/blob/main/docs/verification.md) are still pending for speech quality, mute behavior, live video corners, latency, CPU and battery use, and shared audio.
 
 BroTalk brings invitation-only accounts, friends, private text conversations, voice/video calling, and screen sharing to Windows and Android.
 

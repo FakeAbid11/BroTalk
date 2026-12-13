@@ -10,6 +10,7 @@ assert.equal(process.env.CI, "true", "UI previews run in CI, not on the developm
 assert.ok(process.env.UI_PLAYWRIGHT_ROOT, "Temporary Playwright installation is required");
 const { chromium } = await import(pathToFileURL(resolve(process.env.UI_PLAYWRIGHT_ROOT, "node_modules/playwright/index.mjs")));
 const root = resolve("dist");
+const { app: { security: { csp } } } = JSON.parse(await readFile("apps/windows/src-tauri/tauri.conf.json", "utf8"));
 const output = resolve(process.env.UI_PREVIEW_OUTPUT || "ui-previews");
 await mkdir(output, { recursive: true });
 const server = createServer(async (request, response) => {
@@ -20,7 +21,8 @@ const server = createServer(async (request, response) => {
       response.writeHead(404).end();
       return;
     }
-    response.setHeader("Content-Type", ({ ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png" })[extname(file)] || "application/octet-stream");
+    response.setHeader("Content-Type", ({ ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".wasm": "application/wasm" })[extname(file)] || "application/octet-stream");
+    response.setHeader("Content-Security-Policy", csp);
     response.end(await readFile(file));
   } catch { response.writeHead(404).end(); }
 });
@@ -32,6 +34,8 @@ const browser = await chromium.launch({ args: ["--autoplay-policy=no-user-gestur
 });
 const checks = [];
 const problems = [];
+const noiseMeasurements = [];
+const browserDiagnostics = [];
 
 const me = "f4bc53a4-2dc8-49a2-ae1d-c88a490a44e0";
 const friend = "599d8f58-2791-44a9-9965-15a8c64eab48";
@@ -64,6 +68,12 @@ async function openFixture(viewport, mode = "friends") {
   const context = await browser.newContext({ viewport, deviceScaleFactor: 1, reducedMotion: "reduce", locale: "en-US", timezoneId: "Asia/Dhaka", serviceWorkers: "block" });
   const page = await context.newPage();
   page.on("pageerror", (error) => problems.push(`Browser error: ${error.name}`));
+  page.on("console", (message) => {
+    if (["error", "warning"].includes(message.type())) browserDiagnostics.push({ mode, type: message.type(), text: message.text() });
+  });
+  page.on("requestfailed", (request) => {
+    if (/noise|rnnoise/i.test(request.url())) browserDiagnostics.push({ mode, type: "requestfailed", text: `${request.url()} ${request.failure()?.errorText || ""}` });
+  });
   const snapshot = {
     me: { ...people[0], owner: true }, people, blocks: [blocked], blocked_profiles: [{ id: blocked, username: "Mira" }],
     unread: { [friend]: 2 }, calls: mode === "call-unowned" ? [{ ...call }] : mode.startsWith("incoming") ? [{ ...call, caller: friend, callee: me, status: "ringing", created_at: new Date().toISOString() }] : [],
@@ -180,18 +190,80 @@ async function openFixture(viewport, mode = "friends") {
       } catch { /* No live socket or external fallback is used. */ }
     });
   });
-  await context.addInitScript(({ session, signedIn }) => {
+  await context.addInitScript(({ session, signedIn, syntheticNoise }) => {
     if (signedIn) sessionStorage.setItem("brotalk.session", JSON.stringify(session));
     window.__fixtureTracks = [];
+    window.__fixturePeers = [];
     const tracked = (stream) => { window.__fixtureTracks.push(...stream.getTracks()); return stream; };
     // Synthetic tracks keep layout checks independent of real permissions/devices.
-    const audioContext = new AudioContext();
+    const audioContext = new AudioContext({ sampleRate: 48000 });
+    window.__fixtureAudioContext = audioContext;
+    let microphoneSignal = "noise";
+    const signalReaders = new Set();
+    window.__fixtureSetMicrophoneSignal = (signal) => {
+      if (signal !== "noise" && signal !== "voice") throw new Error("Unknown synthetic microphone signal");
+      microphoneSignal = signal;
+      for (const reader of signalReaders) reader(signal);
+    };
     Object.defineProperty(navigator.mediaDevices, "enumerateDevices", { value: async () => [
       { deviceId: "fixture-mic", kind: "audioinput", label: "Built-in microphone", groupId: "fixture" },
       { deviceId: "fixture-camera", kind: "videoinput", label: "Built-in camera", groupId: "fixture" },
     ] });
     Object.defineProperty(navigator.mediaDevices, "getUserMedia", { value: async (constraints) => {
-      if (constraints.audio) return tracked(audioContext.createMediaStreamDestination().stream);
+      if (constraints.audio) {
+        const destination = audioContext.createMediaStreamDestination();
+        if (syntheticNoise) {
+          // Both signals are generated locally; neither accesses a microphone or recording.
+          const noise = audioContext.createBuffer(1, 48000, 48000);
+          const samples = noise.getChannelData(0);
+          let seed = 12345;
+          for (let i = 0; i < samples.length; i++) {
+            seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+            samples[i] = (seed / 0x100000000 * 2 - 1) * .1;
+          }
+          // Pitch movement, vowel formants, and syllable envelopes distinguish voiced
+          // input from stationary noise. This checks signal survival, not speech quality.
+          const voice = audioContext.createBuffer(1, 96000, 48000);
+          const voiced = voice.getChannelData(0);
+          let phase = 0, peak = 0;
+          for (let i = 0; i < voiced.length; i++) {
+            const time = i / 48000;
+            const pitch = 140 + 20 * Math.sin(Math.PI * time) + 8 * Math.sin(2 * Math.PI * time);
+            phase += 2 * Math.PI * pitch / 48000;
+            const firstFormant = 650 + 150 * Math.sin(2 * Math.PI * time);
+            const secondFormant = 1250 + 250 * Math.sin(Math.PI * time);
+            let sample = 0;
+            for (let harmonic = 1; harmonic <= 32; harmonic++) {
+              const frequency = harmonic * pitch;
+              const weight = .15 / harmonic
+                + Math.exp(-.5 * ((frequency - firstFormant) / 120) ** 2)
+                + .6 * Math.exp(-.5 * ((frequency - secondFormant) / 180) ** 2)
+                + .3 * Math.exp(-.5 * ((frequency - 2600) / 250) ** 2);
+              sample += weight * Math.sin(harmonic * phase);
+            }
+            const envelope = .3 + .7 * Math.sin(2 * Math.PI * time) ** 2;
+            voiced[i] = sample * envelope;
+            peak = Math.max(peak, Math.abs(voiced[i]));
+          }
+          for (let i = 0; i < voiced.length; i++) voiced[i] *= .3 / peak;
+          let source;
+          const playSignal = (signal) => {
+            if (source) { source.stop(); source.disconnect(); }
+            source = audioContext.createBufferSource();
+            source.buffer = signal === "voice" ? voice : noise;
+            source.loop = true;
+            source.connect(destination);
+            source.start();
+          };
+          signalReaders.add(playSignal);
+          playSignal(microphoneSignal);
+          const track = destination.stream.getAudioTracks()[0];
+          const stop = track.stop.bind(track);
+          track.stop = () => { signalReaders.delete(playSignal); source.stop(); source.disconnect(); stop(); };
+          await audioContext.resume();
+        }
+        return tracked(destination.stream);
+      }
       const canvas = document.createElement("canvas");
       canvas.width = 640; canvas.height = 360;
       const paint = () => {
@@ -208,6 +280,7 @@ async function openFixture(viewport, mode = "friends") {
     Object.defineProperty(navigator.mediaDevices, "getDisplayMedia", { value: async () => { throw new Error("Screen capture is outside this fixture"); } });
     // Prevent STUN/ICE or media network traffic in addition to HTTP isolation.
     window.RTCPeerConnection = class FixturePeer {
+      constructor() { window.__fixturePeers.push(this); }
       connectionState = "new";
       signalingState = "stable";
       transceivers = [];
@@ -229,7 +302,7 @@ async function openFixture(viewport, mode = "friends") {
       }
       close() { this.connectionState = "closed"; }
     };
-  }, { session, signedIn: mode !== "auth" });
+  }, { session, signedIn: mode !== "auth", syntheticNoise: mode === "noise" });
   await page.goto(origin, { waitUntil: "networkidle" });
   await page.locator(mode === "auth" ? ".auth-card" : ".app-shell").waitFor();
   return { context, page, fixture };
@@ -336,6 +409,34 @@ async function startFixtureCall(page, fixture) {
   return started.body.id;
 }
 
+async function outgoingMicrophoneRms(page) {
+  return page.evaluate(async () => {
+    const audioContext = window.__fixtureAudioContext;
+    const peer = window.__fixturePeers.at(-1);
+    const track = peer.transceivers[0].sender.track;
+    if (!track || track.readyState !== "live" || !track.enabled) throw new Error("Expected a live outgoing synthetic microphone");
+    const input = audioContext.createMediaStreamSource(new MediaStream([track]));
+    const analyser = audioContext.createAnalyser();
+    analyser.fftSize = 2048;
+    const silent = audioContext.createGain();
+    silent.gain.value = 0;
+    input.connect(analyser).connect(silent).connect(audioContext.destination);
+    try {
+      await audioContext.resume();
+      // Warm up the real model on the selected signal before measuring its output.
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      const samples = new Float32Array(analyser.fftSize);
+      let energy = 0;
+      for (let frame = 0; frame < 16; frame++) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        analyser.getFloatTimeDomainData(samples);
+        for (const sample of samples) energy += sample * sample;
+      }
+      return Math.sqrt(energy / (16 * samples.length));
+    } finally { input.disconnect(); analyser.disconnect(); silent.disconnect(); }
+  });
+}
+
 try {
   for (const viewport of [{ width: 1120, height: 760 }, { width: 760, height: 560 }]) {
     const suffix = `${viewport.width}x${viewport.height}`;
@@ -386,6 +487,53 @@ try {
       await inViewport(page.locator(".composer"), "In-call message composer");
       await inViewport(page.getByLabel("Screen quality", { exact: true }), "Call options");
       await capture(page, `call-muted-${suffix}`);
+      await context.close();
+    }
+    {
+      const { context, page, fixture } = await openFixture(viewport, "noise");
+      await startFixtureCall(page, fixture);
+      const suppression = page.getByRole("switch", { name: "AI noise suppression", exact: true });
+      const aiStatus = page.getByText("AI noise suppression: On (AI)", { exact: true });
+      await aiStatus.waitFor({ timeout: 12000 }).catch(async () => {
+        const currentState = await page.evaluate(() => ({
+          status: document.querySelector("[data-noise-suppression]")?.getAttribute("data-noise-suppression"),
+          statusText: document.querySelector(".microphone-status")?.textContent,
+          errorText: document.querySelector(".call-error")?.textContent,
+        }));
+        throw new Error(`AI suppression startup state ${JSON.stringify(currentState)}; browser diagnostics ${JSON.stringify(browserDiagnostics.filter((entry) => entry.mode === "noise"))}`);
+      });
+      assert.equal(await suppression.getAttribute("aria-checked"), "true", "AI suppression is enabled by default");
+      await inViewport(suppression, "Noise suppression switch");
+      const filteredRms = await outgoingMicrophoneRms(page);
+      await suppression.click();
+      await page.getByText("AI noise suppression: Off (Basic)", { exact: true }).waitFor();
+      const bypassRms = await outgoingMicrophoneRms(page);
+      noiseMeasurements.push({ viewport: suffix, signal: "noise", filteredRms, bypassRms });
+      assert.ok(Number.isFinite(filteredRms) && Number.isFinite(bypassRms), "Noise measurements contain only finite samples");
+      assert.ok(bypassRms > .01, `The bypass passes the synthetic microphone (${bypassRms})`);
+      assert.ok(filteredRms < bypassRms * .7, `The bundled RNNoise model reduces stationary noise (${filteredRms} vs ${bypassRms})`);
+      await page.evaluate(() => window.__fixtureSetMicrophoneSignal("voice"));
+      const bypassVoiceRms = await outgoingMicrophoneRms(page);
+      await suppression.click();
+      await page.getByText("AI noise suppression: On (AI)", { exact: true }).waitFor();
+      const filteredVoiceRms = await outgoingMicrophoneRms(page);
+      noiseMeasurements.push({ viewport: suffix, signal: "voice", filteredRms: filteredVoiceRms, bypassRms: bypassVoiceRms });
+      assert.ok(Number.isFinite(filteredVoiceRms) && Number.isFinite(bypassVoiceRms), "Voiced measurements contain only finite samples");
+      assert.ok(bypassVoiceRms > .01, `The bypass passes voiced input (${bypassVoiceRms})`);
+      assert.ok(filteredVoiceRms > Math.max(.0001, bypassVoiceRms * .01), `AI processing preserves nonzero voiced input (${filteredVoiceRms} vs ${bypassVoiceRms})`);
+      assert.ok(filteredVoiceRms < bypassVoiceRms * 1.5, `AI processing keeps voiced output within a conservative level bound (${filteredVoiceRms} vs ${bypassVoiceRms})`);
+      await page.getByRole("button", { name: "Mute", exact: true }).click();
+      await page.getByRole("button", { name: "Unmute", exact: true }).waitFor();
+      await suppression.click();
+      await page.getByText("AI noise suppression: Off (Basic)", { exact: true }).waitFor();
+      await suppression.click();
+      await page.getByText("AI noise suppression: On (AI)", { exact: true }).waitFor();
+      assert.equal(await page.evaluate(() => window.__fixtureTracks.filter((track) => track.kind === "audio").every((track) => !track.enabled)), true, "Changing suppression keeps microphone capture muted");
+      assert.equal(await page.evaluate(() => window.__fixturePeers.at(-1).transceivers[0].sender.track.enabled), false, "Changing suppression keeps outgoing audio muted");
+      await capture(page, `call-noise-suppression-${suffix}`);
+      await page.getByRole("button", { name: "End call", exact: true }).click();
+      await page.locator(".call-panel").waitFor({ state: "hidden" });
+      assert.equal(await page.evaluate(() => window.__fixtureTracks.every((track) => track.readyState === "ended")), true, "Hang-up releases every synthetic capture");
       await context.close();
     }
     {
@@ -700,7 +848,7 @@ try {
   }
   assert.deepEqual(problems, [], "Fixture must not use unhandled API routes or have browser errors");
 } finally {
-  await writeFile(resolve(output, "verification.json"), JSON.stringify({ checks, problems, note: "CI fixtures only. No real accounts, messages, media, or network calls. Chromium layout does not establish native WebView2 or physical Android behavior." }, null, 2));
+  await writeFile(resolve(output, "verification.json"), JSON.stringify({ checks, problems, noiseMeasurements, browserDiagnostics, note: "CI fixtures only. No real accounts, messages, media, or network calls. Chromium layout does not establish native WebView2 or physical Android behavior." }, null, 2));
   await browser.close();
   await new Promise((done) => server.close(done));
 }

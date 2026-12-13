@@ -38,8 +38,8 @@ internal class GatedMicrophoneEndpoint(
 
     override fun openGate(): Boolean {
         if (!current() || !trackIsLive()) return false
-        captureMuted(false)
         mixerEnabled(true)
+        captureMuted(false)
         open = true
         return true
     }
