@@ -1540,7 +1540,7 @@ export default function App() {
             </div>
           ))}
           <p className="muted">
-            BroTalk 0.1.6 · Windows
+            BroTalk 0.1.7 · Windows
             <br />
             Calls adapt to your connection. Higher sharing quality uses more
             data and processing power.

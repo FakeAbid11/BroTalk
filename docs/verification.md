@@ -1,10 +1,10 @@
 # Verification record
 
-## Unreleased call video and audio changes
+## v0.1.7 call video and audio changes
 
-PR [#12](https://github.com/FakeAbid11/BroTalk/pull/12) rounds Android's main video frame to 12 dp and the local preview to 8 dp. It also adds default-on, device-persisted RNNoise microphone suppression on Android and Windows, described in [call-audio.md](call-audio.md). These changes are not included in the published v0.1.6 installers.
+PR [#12](https://github.com/FakeAbid11/BroTalk/pull/12) adds Android video frame rounding and default-on, device-persisted RNNoise microphone suppression on Android and Windows, described in [call-audio.md](call-audio.md). The release uses Android version code 8 so it updates existing installations signed with the current key.
 
-GitHub Actions [run 49079095887](https://github.com/FakeAbid11/BroTalk/actions/runs/49079095887) passed for source commit `e916a5b`. It covers web and backend checks, Windows tests and installer build, Android unit tests, lint and release APK, and native instrumentation on API 34 and 35. No builds or tests ran on the development laptop. Windows checks exercise microphone startup, mute, replacement and cleanup, plus the bundled WebAssembly model under the application CSP at both existing window sizes. The Android read-retry test uses an explicit focus transition for the headless emulator, while a separate focus-gating test verifies that read receipts wait until focus returns.
+GitHub Actions [run 49080182505](https://github.com/FakeAbid11/BroTalk/actions/runs/49080182505) passed for PR source commit `c0287e9`. It covers web and backend checks, Windows tests and installer build, Android unit tests, lint and release APK, and native instrumentation on API 34 and 35. No builds or tests ran on the development laptop. Windows checks exercise microphone startup, mute, replacement and cleanup, plus the bundled WebAssembly model under the application CSP at both existing window sizes. The Android read-retry test uses an explicit focus transition for the headless emulator, while a separate focus-gating test verifies that read receipts wait until focus returns.
 
 Physical checks remain separate: live video corner rendering; speech clarity and fan/keyboard suppression on each microphone; actual silence while muted; microphone release after hang-up; speakerphone echo; direct and fallback calls; screen audio; and CPU, latency, and Android battery impact. Synthetic attenuation does not establish parity with Discord or voice quality on real devices.
 
