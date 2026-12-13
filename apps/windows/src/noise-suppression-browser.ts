@@ -2,7 +2,7 @@ import type { NoisePipeline } from "./noise-suppression";
 
 /** Local-only capture processing; the raw microphone and output remain owned by CallMedia. */
 export async function createBrowserNoisePipeline(
-  raw: MediaStreamTrack, enabled: boolean, signal: AbortSignal, failed: () => void, workletUrl: string,
+  raw: MediaStreamTrack, enabled: boolean, signal: AbortSignal, failed: (reason?: string) => void, workletUrl: string,
 ): Promise<NoisePipeline | undefined> {
   const context = new AudioContext({ sampleRate: 48000, latencyHint: "interactive" });
   let node: AudioWorkletNode | undefined, source: MediaStreamAudioSourceNode | undefined;
@@ -96,14 +96,19 @@ export async function createBrowserNoisePipeline(
       if (stopped) throw new Error("Noise suppression is unavailable");
       const id = ++sequence;
       await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(() => { pending.delete(id); reject(new Error("Noise suppression did not respond")); fail(); }, 3000);
+        const timer = setTimeout(() => {
+          pending.delete(id);
+          const error = new Error("Noise suppression did not respond");
+          reject(error);
+          fail(error);
+        }, 3000);
         pending.set(id, { resolve, reject, timer });
         try { node!.port.postMessage({ ...message, id }); }
         catch {
           clearTimeout(timer);
           pending.delete(id);
           reject(new Error("Noise suppression is unavailable"));
-          fail();
+          fail(new Error("Noise suppression command could not be sent"));
         }
       });
     };

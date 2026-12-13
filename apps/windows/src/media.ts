@@ -510,7 +510,7 @@ export class CallMedia {
     initialization.signal.addEventListener("abort", cancelInitialization, { once: true });
     const deadline = setTimeout(() => { timedOut = true; initialization.abort(); }, 8000);
     try {
-      const building = this.loadNoisePipeline(input.track, this.noiseEnabled, initialization.signal, () => {
+      const building = this.loadNoisePipeline(input.track, this.noiseEnabled, initialization.signal, (reason) => {
         if (this.stopped || captureEnded()) return;
         if (!installed) {
           unavailable = true;
@@ -533,7 +533,7 @@ export class CallMedia {
           input.processorMuted = undefined;
           return;
         }
-        void this.recoverNoiseSuppression(input);
+        void this.recoverNoiseSuppression(input, reason);
       });
       // A loader that cannot be cancelled still owns and releases its late result.
       void building.then((pipeline) => { if (initialization.signal.aborted) pipeline?.stop(); }, () => {});
@@ -590,11 +590,13 @@ export class CallMedia {
     this.noisePipelines.delete(input);
     this.microphone.remove(input);
   }
-  private recoverNoiseSuppression(input: MicrophoneInput): Promise<void> {
+  private recoverNoiseSuppression(input: MicrophoneInput, reason = ""): Promise<void> {
     if (this.noiseRecovery) return this.noiseRecovery;
     if (this.stopped || this.microphoneInput !== input) return Promise.resolve();
     this.noiseUnavailable = true;
-    this.noiseError = "AI noise suppression stopped. Using basic microphone processing.";
+    this.noiseError = reason
+      ? `AI noise suppression stopped (${reason}). Using basic microphone processing.`
+      : "AI noise suppression stopped. Using basic microphone processing.";
     this.microphone.setActive(input, false);
     // The failed processor may already be stopped. Its closed command channel must
     // not turn replacement's mute reconciliation into a new user mute request.

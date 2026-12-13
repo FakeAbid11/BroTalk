@@ -5,7 +5,7 @@ export type NoisePipeline = {
   stop(): void;
 };
 export type NoisePipelineFactory = (
-  source: MediaStreamTrack, enabled: boolean, signal: AbortSignal, failed: () => void,
+  source: MediaStreamTrack, enabled: boolean, signal: AbortSignal, failed: (reason?: string) => void,
 ) => Promise<NoisePipeline | undefined>;
 export type NoiseSuppressionState = { enabled: boolean; status: "starting" | "ai" | "basic" | "off"; error: string };
 
