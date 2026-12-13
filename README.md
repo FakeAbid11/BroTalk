@@ -18,7 +18,7 @@ The owner opens **Owner setup**, enters `FakeAbid`, chooses a password, and supp
 
 Add friends by username and accept their requests to exchange messages or start calls. Screen sharing asks for system permission each time it starts. Quality settings apply to the next sharing session and depend on the source device and connection.
 
-See [operations](docs/operations.md) for account recovery, signing backups, and free quotas, [call audio](docs/call-audio.md) for the upcoming local noise suppression feature, and [verification](docs/verification.md) for automated results and remaining device checks. The repository is private; friends need repository access to download a release, or the owner can share its installers directly.
+See [operations](docs/operations.md) for account recovery, signing backups, and free quotas, [call audio](docs/call-audio.md) for microphone noise suppression settings, and [verification](docs/verification.md) for automated results and remaining device checks. The repository is private; friends need repository access to download a release, or the owner can share its installers directly.
 
 ## Development
 
