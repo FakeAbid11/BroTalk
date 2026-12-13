@@ -27,6 +27,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 class BroTalkApplication : Application() {
+    internal val audioPreferences by lazy { AudioPreferences(this) }
+
     override fun onCreate() {
         super.onCreate(); Api.init(this)
         val manager = getSystemService(NotificationManager::class.java)

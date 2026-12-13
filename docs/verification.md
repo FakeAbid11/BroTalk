@@ -1,5 +1,13 @@
 # Verification record
 
+## Android call preview after v0.1.7
+
+The preview APK uses version code 9 and the existing signing identity. Install it over v0.1.7 to keep the saved noise suppression preference. The next published Android build should use a higher version code.
+
+Android instrumentation exercises the Settings and in-call switches and renders synthetic video through the same WebRTC texture views used by calls. Window pixel checks cover the main picture (16 dp corners) and local preview (12 dp), including Fit, Fill, rotated video, preview replacement, reconnection and screen sharing. The GitHub Actions instrumentation artifacts include emulator screenshots.
+
+On a physical phone, check both camera directions in portrait and landscape, switch cameras, toggle Fit and Fill, and start and end a screen share. Check that the visible picture stays rounded when there are black bars. Minimize the call, change **Settings → Audio → AI noise suppression**, then return to the call and confirm the switch changed without unmuting. Restart the app and confirm the saved choice. Repeat with direct and fallback calls.
+
 ## v0.1.7 call video and audio changes
 
 PR [#12](https://github.com/FakeAbid11/BroTalk/pull/12) adds Android video frame rounding and default-on, device-persisted RNNoise microphone suppression on Android and Windows, described in [call-audio.md](call-audio.md). The release uses Android version code 8 so it updates existing installations signed with the current key.

@@ -433,6 +433,11 @@ class MainActivity : ComponentActivity() {
                     item("error") {
                         if(dialogError.isNotEmpty())Text(dialogError,color=BroTalkColors.Danger,modifier=Modifier.padding(top=12.dp).bringIntoViewRequester(errorBringIntoView))
                     }
+                    item("audio") {
+                        Text("Audio", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 24.dp, bottom = 8.dp))
+                        NoiseSuppressionSwitch()
+                        HorizontalDivider(color = BroTalkColors.Border, modifier = Modifier.padding(top = 16.dp))
+                    }
                     item("password-heading") {
                         Text("Change password",style=MaterialTheme.typography.titleMedium,modifier=Modifier.padding(top=24.dp,bottom=8.dp))
                     }

@@ -177,6 +177,67 @@ class ReliabilityInstrumentedTest {
         assertEquals(0,stops.get())
     }
 
+    @Test fun audioSettingsPersistAndControlTheSameFilterWhileTheCallIsMinimized() {
+        // Use the real microphone controller and filter preference without opening devices
+        // or joining a network. The service still owns and closes the actual engine.
+        val preferences = context.audioPreferences
+        val original = preferences.noiseSuppression.value
+        onMain {
+            preferences.setNoiseSuppression(true)
+            CallRuntime.mediaFactory = { app, call, session ->
+                object : OwnedCallMedia {
+                    override val engine = CallEngine(app, call.text("id"), false, false, session) {}
+                    override fun start(transport: String) {}
+                    override fun update(call: JSONObject) {}
+                    override fun stop() = engine.stop()
+                }
+            }
+        }
+        val switch = compose.onNodeWithText("AI noise suppression")
+        try {
+            remote = call().put("caller", "friend").put("callee", "actor")
+            scenario = ActivityScenario.launch(Intent(context, MainActivity::class.java))
+            compose.waitUntil(5_000) { compose.onAllNodesWithText("Accept").fetchSemanticsNodes().isNotEmpty() }
+            switch.assertDoesNotExist()
+            compose.onNodeWithText("Accept").performClick()
+            compose.waitUntil(5_000) { CallRuntime.coordinator?.media?.engine != null }
+            val engine = CallRuntime.coordinator!!.media!!.engine!!
+            switch.assertIsDisplayed().assertIsOn()
+            compose.onNodeWithText("Starting…").assertExists()
+            onMain { engine.toggleMute() }
+            compose.onNodeWithText("Ready when you unmute").assertIsDisplayed()
+            capture("call-noise-suppression")
+            switch.performClick().assertIsOff()
+            compose.waitUntil(5_000) { engine.noiseSuppressionStatus == NoiseSuppressionStatus.Disabled }
+            assertTrue(engine.muted)
+            assertFalse(AudioPreferences(context).noiseSuppression.value)
+
+            compose.onNodeWithContentDescription("Minimize call").performClick()
+            compose.onNodeWithContentDescription("Settings").performClick()
+            compose.onNodeWithText("Audio").assertIsDisplayed()
+            switch.assertIsDisplayed().assertIsOff().performClick().assertIsOn()
+            compose.waitUntil(5_000) { engine.noiseSuppressionStatus == NoiseSuppressionStatus.Starting }
+            assertTrue(engine.muted)
+            assertTrue(AudioPreferences(context).noiseSuppression.value)
+            capture("settings-audio")
+            compose.onNodeWithText("Done").performClick()
+            compose.onNodeWithText("Return to call · Bob").performClick()
+            switch.assertIsOn()
+            compose.onNodeWithText("Ready when you unmute").assertIsDisplayed()
+
+            onMain { CallRuntime.coordinator!!.end() }
+            compose.waitUntil(5_000) { CallRuntime.coordinator == null }
+            compose.onNodeWithContentDescription("Settings").performClick()
+            switch.assertIsOn().performClick().assertIsOff()
+            assertFalse(AudioPreferences(context).noiseSuppression.value)
+            scenario!!.recreate()
+            compose.onNodeWithContentDescription("Settings").performClick()
+            switch.assertIsOff()
+        } finally {
+            onMain { preferences.setNoiseSuppression(original) }
+        }
+    }
+
     @Test fun competingDeviceAcceptanceDoesNotEndTheAcceptedCall() {
         remote=call().put("caller","friend").put("callee","actor")
         val id=remote!!.text("id")

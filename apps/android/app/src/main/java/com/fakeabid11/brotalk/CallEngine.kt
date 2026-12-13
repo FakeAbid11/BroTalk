@@ -23,7 +23,7 @@ import io.livekit.android.audio.AudioBufferCallback
 import io.livekit.android.audio.ScreenAudioCapturer
 import io.livekit.android.events.RoomEvent
 import io.livekit.android.events.collect
-import io.livekit.android.renderer.SurfaceViewRenderer
+import io.livekit.android.renderer.TextureViewRenderer
 import io.livekit.android.room.Room
 import io.livekit.android.room.track.Track
 import io.livekit.android.room.track.LocalVideoTrackOptions
@@ -79,12 +79,27 @@ internal class CallEngine(private val context: Context, val id: String, private 
     var status by mutableStateOf("Connecting directly…"); private set
     internal var microphoneState by mutableStateOf(MicrophoneState.Unmuting); private set
     val muted: Boolean get() = microphoneState == MicrophoneState.Muted
-    private val audioPreferences = context.getSharedPreferences("brotalk_audio", Context.MODE_PRIVATE)
-    var noiseCancellationEnabled by mutableStateOf(audioPreferences.getBoolean("noise_suppression", true)); private set
-    var noiseSuppressionStatus by mutableStateOf(if (noiseCancellationEnabled) NoiseSuppressionStatus.Starting else NoiseSuppressionStatus.Disabled); private set
-    private val noiseProcessor: MicrophoneNoiseSuppression = MicrophoneNoiseSuppression(noiseCancellationEnabled, onStatus = {
+    private val noisePreference = context.audioPreferences.noiseSuppression
+    var noiseSuppressionStatus by mutableStateOf(
+        if (noisePreference.value) NoiseSuppressionStatus.Starting else NoiseSuppressionStatus.Disabled,
+    ); private set
+    private val noiseProcessor: MicrophoneNoiseSuppression = MicrophoneNoiseSuppression(noisePreference.value, onStatus = {
         scope.launch { noiseSuppressionStatus = currentNoiseStatus() }
     })
+
+    init {
+        // A minimized call can change audio settings while the call screen is absent.
+        // The service owns this subscription and cancels it along with the call.
+        scope.launch {
+            noisePreference.collect { enabled ->
+                val wasEnabled = noiseProcessor.status != NoiseSuppressionStatus.Disabled
+                if (!stopped && session.isCurrent() && enabled != wasEnabled) {
+                    noiseProcessor.setEnabled(enabled)
+                    noiseSuppressionStatus = noiseProcessor.status
+                }
+            }
+        }
+    }
     private var noiseCallback: AudioBufferCallback? = null
     private var microphoneOpen = false
     private val microphone = MicrophoneController(scope,
@@ -268,6 +283,7 @@ internal class CallEngine(private val context: Context, val id: String, private 
         microphone.replace(null)
         val old = room
         room = null
+        if (old != null) renderVersion++
         runCatching { old?.setMicrophoneMute(true) }
         runCatching { old?.disconnect() }
         runCatching { old?.release() }
@@ -342,13 +358,6 @@ internal class CallEngine(private val context: Context, val id: String, private 
     }
     fun flipCamera(){if(stopped)return;cameraCapturer?.switchCamera(null); (room?.localParticipant?.getTrackPublication(Track.Source.CAMERA)?.track as? io.livekit.android.room.track.LocalVideoTrack)?.switchCamera()}
     fun toggleMute(){if(stopped)return;error="";microphone.toggle()}
-    fun setNoiseCancellation(enabled: Boolean) {
-        if (stopped) return
-        noiseCancellationEnabled = enabled
-        audioPreferences.edit().putBoolean("noise_suppression", enabled).apply()
-        noiseProcessor.setEnabled(enabled)
-        noiseSuppressionStatus = noiseProcessor.status
-    }
     private fun currentNoiseStatus(): NoiseSuppressionStatus = noiseProcessor.status
 
     private fun directMicrophone(module: JavaAudioDeviceModule, track: AudioTrack) = GatedMicrophoneEndpoint(
@@ -451,22 +460,27 @@ internal class CallEngine(private val context: Context, val id: String, private 
         screenTrack?.dispose();screenTrack=null;screenSource?.dispose();screenSource=null;screenHelper?.dispose();screenHelper=null;sharing=false;runCatching{request("call_media",obj("id" to id,"sharing" to false))}
         if(!stopped)CallService.promoteCapture(session, false)
     }
-    fun attach(renderer: SurfaceViewRenderer, local: Boolean, fillCamera: Boolean = false): () -> Unit {
-        if(stopped)return {}
-        val scaling=if(local || (fillCamera && !remoteSharing)) RendererCommon.ScalingType.SCALE_ASPECT_FILL else RendererCommon.ScalingType.SCALE_ASPECT_FIT
-        val r=room
-        if(r!=null) {
-            r.initVideoRenderer(renderer)
-            renderer.setScalingType(scaling)
-            val track=if(local) r.localParticipant.getTrackPublication(Track.Source.CAMERA)?.track as? io.livekit.android.room.track.VideoTrack else if(remoteSharing) lkScreen ?: lkCamera else lkCamera
+    val canRenderVideo: Boolean
+        get() = !stopped && (if (transport == "livekit") room != null else egl != null)
+
+    // The view owns the renderer. Detach from the exact track we bound, even after a reconnect.
+    fun attach(renderer: TextureViewRenderer, local: Boolean): () -> Unit {
+        val activeRoom = room
+        if (activeRoom != null) {
+            activeRoom.initVideoRenderer(renderer)
+            val track = when {
+                local -> activeRoom.localParticipant.getTrackPublication(Track.Source.CAMERA)?.track
+                    as? io.livekit.android.room.track.VideoTrack
+                remoteSharing -> lkScreen ?: lkCamera
+                else -> lkCamera
+            }
             track?.addRenderer(renderer)
-            return { runCatching { track?.removeRenderer(renderer) }; renderer.release() }
+            return { track?.removeRenderer(renderer) }
         }
-        renderer.init(egl?.eglBaseContext,null);renderer.setEnableHardwareScaler(true)
-        renderer.setScalingType(scaling)
-        val track=if(local)cameraTrack else if(remoteSharing)remoteScreen else remoteCamera
+        renderer.init(egl?.eglBaseContext, null)
+        val track = if (local) cameraTrack else if (remoteSharing) remoteScreen else remoteCamera
         track?.addSink(renderer)
-        return { runCatching { track?.removeSink(renderer) };renderer.release() }
+        return { track?.removeSink(renderer) }
     }
     fun hangup(onEnded: () -> Unit = {}) { stop(); terminal(""); onEnded() }
     private fun stopScreenAudio(){
