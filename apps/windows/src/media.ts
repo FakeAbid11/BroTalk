@@ -21,6 +21,16 @@ export type MediaState = {
   sharing: boolean;
   receivingScreen: boolean;
 };
+
+async function setBasicNoiseSuppression(track: MediaStreamTrack, enabled: boolean) {
+  try {
+    await track.applyConstraints?.({ noiseSuppression: enabled });
+  } catch (error) {
+    // RNNoise remains usable when a browser/device cannot change its own filter.
+    if ((error as { name?: string })?.name !== "OverconstrainedError") throw error;
+  }
+}
+
 export class CallMedia {
   private call: Call;
   private me: string;
@@ -525,7 +535,7 @@ export class CallMedia {
           pipeline?.stop();
           this.noiseUnavailable = true;
           this.noiseError = "AI noise suppression stopped. Using basic microphone processing.";
-          try { void input.track.applyConstraints?.({ noiseSuppression: true }).catch(() => {}); } catch {}
+          try { void setBasicNoiseSuppression(input.track, true).catch(() => {}); } catch {}
           this.emit();
           return;
         }
@@ -551,7 +561,7 @@ export class CallMedia {
           await candidate.setEnabled(enabled);
           if (initialization.signal.aborted) return false;
           // Keep echo cancellation and gain control; RNNoise performs noise filtering.
-          await input.track.applyConstraints?.({ noiseSuppression: !enabled });
+          await setBasicNoiseSuppression(input.track, !enabled);
           if (enabled === this.noiseEnabled) return true;
         }
         return false;
@@ -576,7 +586,7 @@ export class CallMedia {
       if (!installed && !this.stopped && input.track.readyState !== "ended" && (unavailable || timedOut)) {
         this.noiseUnavailable = true;
         this.noiseError = "AI noise suppression is unavailable. Using basic microphone processing.";
-        try { void input.track.applyConstraints?.({ noiseSuppression: true }).catch(() => {}); } catch {}
+        try { void setBasicNoiseSuppression(input.track, true).catch(() => {}); } catch {}
       }
       this.noisePending--;
       this.emit();
@@ -637,7 +647,7 @@ export class CallMedia {
           const changing = (async () => {
             await pipeline.setEnabled(this.noiseEnabled);
             if (configuration.signal.aborted || this.stopped || this.microphoneInput !== input) return;
-            await input.track.applyConstraints?.({ noiseSuppression: !this.noiseEnabled });
+            await setBasicNoiseSuppression(input.track, !this.noiseEnabled);
             if (configuration.signal.aborted || this.stopped || this.microphoneInput !== input) return;
             await this.microphone.apply();
           })();

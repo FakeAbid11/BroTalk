@@ -741,6 +741,21 @@ test("processor initialization failure keeps a muted call on basic filtering", a
   } finally { media.stop(); }
 });
 
+test("unsupported browser noise constraints do not disable the RNNoise pipeline", async (t) => {
+  const raw = track("audio"), output = track("audio"), fake = fakeLiveKit();
+  let state!: MediaState;
+  raw.applyConstraints = async () => { throw Object.assign(new Error("Cannot satisfy constraints"), { name: "OverconstrainedError" }); };
+  t.mock.method(devices, "getUserMedia", async () => stream(raw));
+  t.mock.method(globalThis, "fetch", async () => Response.json({ url: "wss://example.invalid", token: "test" }));
+  const media = new CallMedia({ ...call, transport: "livekit" }, "me", (next) => { state = next; }, async () => fake.sdk, () => {}, async () => fakeNoisePipeline(output));
+  try {
+    await media.start();
+    assert.equal(state.noiseSuppression.status, "ai");
+    assert.equal(fake.rooms[0].published[0].mediaStreamTrack, output);
+    assert.equal(state.noiseSuppression.error, "");
+  } finally { media.stop(); }
+});
+
 test("stalled noise constraints time out and recover without reopening a muted microphone", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const raw = track("audio"), replacement = track("audio"), output = track("audio"), fake = fakeLiveKit();
