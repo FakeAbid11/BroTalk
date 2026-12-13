@@ -15,13 +15,14 @@ export async function createBrowserNoisePipeline(
   const pending = new Map<number, { resolve: () => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
   let startupTimer: ReturnType<typeof setTimeout> | undefined;
   let startupStage = "loading worklet";
+  const onAbort = () => stop();
   const stop = (reason = new Error("Noise suppression stopped")) => {
     if (stopped) return;
     stopped = true;
     clearTimeout(startupTimer);
     rejectStopped(reason);
     rejectReady?.(reason);
-    signal.removeEventListener("abort", stop);
+    signal.removeEventListener("abort", onAbort);
     if (node) {
       node.port.onmessage = null;
       node.onprocessorerror = null;
@@ -45,7 +46,7 @@ export async function createBrowserNoisePipeline(
     stop(reason);
     if (wasStarted && !signal.aborted) failed(reason.message);
   };
-  signal.addEventListener("abort", stop, { once: true });
+  signal.addEventListener("abort", onAbort, { once: true });
   startupTimer = setTimeout(() => {
     const error = new Error(`Noise suppression startup timed out while ${startupStage}`);
     console.warn(error.message);
