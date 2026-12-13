@@ -29,6 +29,7 @@ class MicrophoneControllerTest {
             captureMuted = { muted ->
                 operations += "capture:$muted"
                 if (!muted) {
+                    assertTrue("Filter callback must be enabled before microphone capture opens", mixerAttached)
                     openings++
                     check(canOpen) { "Native capture gate failed" }
                 }
@@ -76,7 +77,7 @@ class MicrophoneControllerTest {
             assertFalse(endpoint.transmitting)
             runCurrent()
             assertTrue(endpoint.transmitting)
-            assertEquals(listOf("track:true", "capture:false", "mixer:true"), endpoint.operations.takeLast(3))
+            assertEquals(listOf("track:true", "mixer:true", "capture:false"), endpoint.operations.takeLast(3))
             assertEquals(MicrophoneState.Live, states.last())
         } finally { control.close() }
     }
