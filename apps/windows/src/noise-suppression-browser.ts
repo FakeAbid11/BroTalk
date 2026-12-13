@@ -39,7 +39,7 @@ export async function createBrowserNoisePipeline(
     context.onstatechange = null;
     try { void context.close().catch(() => {}); } catch {}
   };
-  const fail = (reason: Error) => {
+  const fail = (reason: Error = new Error("Noise suppression processor stopped")) => {
     if (stopped) return;
     const wasStarted = started;
     stop(reason);
@@ -89,7 +89,7 @@ export async function createBrowserNoisePipeline(
     startupStage = "waiting for processor readiness";
     await Promise.race([initialization, interrupted]);
     if (stopped) return undefined;
-    context.onstatechange = () => { if (ready && !stopped && context.state !== "running") fail(); };
+  context.onstatechange = () => { if (ready && !stopped && context.state !== "running") fail(new Error("Noise suppression audio context stopped")); };
     clearTimeout(startupTimer);
     started = true;
     const configure = async (message: { type: "enabled"; enabled: boolean } | { type: "muted"; muted: boolean }) => {
