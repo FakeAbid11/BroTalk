@@ -42,7 +42,7 @@ Only apply reviewed migrations. Back up important data before changing schemas. 
 
 ## Private application updates
 
-Friends need an installer from the owner or repository access for their first installation and for the upgrade from v0.1.10 or earlier. After that, signed-in clients use the authenticated update endpoint. No GitHub credential goes into either app. Both apps check for newer stable versions, download over HTTPS and verify size and SHA-256. Android checks package identity, version code and the installed signer. Windows verifies a detached P-256 signature over the version and installer hash before saving and again before launch. Windows may still display an unknown publisher warning.
+For a first installation or an upgrade from v0.1.10 or earlier, download the installer from the [latest public GitHub release](https://github.com/FakeAbid11/BroTalk/releases/latest). After that, signed-in clients use the authenticated update endpoint. No GitHub credential goes into either app. Both apps check for newer stable versions, download over HTTPS and verify size and SHA-256. Android checks package identity, version code and the installed signer. Windows verifies a detached P-256 signature over the version and installer hash before saving and again before launch. Windows may still display an unknown publisher warning.
 
 Keep the Windows private signing key in the GitHub Actions secret `WINDOWS_UPDATE_SIGNING_KEY` as base64 PKCS8. The public pin in `ci/windows-update.json` must match. Losing the key requires manually distributing a trusted build with a new pin. Do not replace the pin to work around a failed check.
 
