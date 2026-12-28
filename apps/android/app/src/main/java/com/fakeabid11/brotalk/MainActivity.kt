@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -375,6 +376,7 @@ private fun AuthScreen(onLogin: () -> Unit, onError: (String) -> Unit) {
                 }
             }
         } else {
+            ActionIcon("Missed calls", Icons.Default.History) { openDialog("missed") }
             ActionIcon("Add friend", Icons.Default.PersonAdd) { openDialog("add") }
             if (me?.optBoolean("owner") == true) ActionIcon("Owner", Icons.Default.Shield) {
                 openDialog("owner")
@@ -418,6 +420,7 @@ private fun AuthScreen(onLogin: () -> Unit, onError: (String) -> Unit) {
                     }
                 }
                 val composerFocus = remember(conversation) { FocusRequester() }
+                val reacting = remember(conversation) { mutableStateMapOf<String, Unit>() }
                 var replyTo by conversation.replyTo
                 val reply = conversation.quote(replyTo)
                 var change by remember(conversation) { mutableStateOf<MessageChange?>(null) }
@@ -517,6 +520,31 @@ private fun AuthScreen(onLogin: () -> Unit, onError: (String) -> Unit) {
                                 keyboard?.show()
                             },
                             onChange = { change = it },
+                            reacting = message.text("id") in reacting,
+                            onReact = { emoji ->
+                                val id = message.text("id")
+                                val recipient = peer
+                                if (recipient != null && !message.isDeleted && id !in reacting) {
+                                    reacting[id] = Unit
+                                    run {
+                                        try {
+                                            val body = obj("peer" to recipient, "id" to id, "emoji" to emoji)
+                                            val result = Api.call("message_react", body) as JSONObject
+                                            conversation.merge(listOf(result))
+                                        } finally {
+                                            reacting.remove(id)
+                                            foregroundSync?.requestMessages()
+                                        }
+                                    }
+                                }
+                            },
+                            onCopy = { text ->
+                                clipboard.setText(AnnotatedString(text))
+                                // Android 13+ already shows its own clipboard confirmation.
+                                if (Build.VERSION.SDK_INT < 33) {
+                                    Toast.makeText(context, "Message copied", Toast.LENGTH_SHORT).show()
+                                }
+                            },
                         )
                     }
                     if (compactFailure == null) items(conversation.pending, key = { "pending:${it.id}" }) { item ->
@@ -742,6 +770,22 @@ private fun AuthScreen(onLogin: () -> Unit, onError: (String) -> Unit) {
                 ) { Text("Block", color = BroTalkColors.ErrorText) }
             },
             dismissButton = { TextButton(onClick = { openDialog("") }) { Text("Cancel") } },
+        )
+    }
+    if (modal == "missed") {
+        var missed by remember(account) { mutableStateOf<List<JSONObject>?>(null) }
+        fun loadMissed() {
+            val generation = dialogGeneration
+            dialogRun {
+                val result = (Api.call("missed_calls") as JSONArray).objects()
+                if (generation == dialogGeneration) missed = result
+            }
+        }
+        LaunchedEffect(account) { loadMissed() }
+        MissedCallsDialog(
+            calls = missed, friends = friends, busy = dialogBusy, error = dialogError,
+            onRefresh = { loadMissed() }, onDismiss = { openDialog("") },
+            onMessage = { caller -> openDialog(""); peer = caller },
         )
     }
     if (modal == "owner") {

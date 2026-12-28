@@ -817,6 +817,104 @@ main {
 .message-actions .icon-button:has(.lucide-trash-2):hover {
   color: var(--error);
 }
+.message-actions:has(:popover-open) {
+  opacity: 1;
+  pointer-events: auto;
+}
+.reaction-picker {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 6px;
+  background: var(--panel);
+  color: var(--text);
+  border-radius: 14px;
+  border: 1px solid var(--field-border);
+  box-shadow: 0 5px 18px var(--backdrop);
+}
+.reaction-picker:popover-open, .reaction-list {
+  display: flex;
+  gap: 4px;
+}
+.reaction-picker button {
+  width: 40px;
+  height: 40px;
+  font-size: 21px;
+}
+.reaction-list {
+  margin-top: 6px;
+  flex-wrap: wrap;
+}
+.reaction-list button {
+  padding: 2px 8px;
+  font-size: 13px;
+  font-weight: 600;
+  background: var(--field);
+  color: var(--secondary);
+  border-color: var(--border);
+}
+.reaction-list span {
+  font-size: 16px;
+}
+.reaction-list button:hover, .reaction-picker button:hover {
+  background-color: var(--raised-hover);
+}
+.reaction-list button[aria-pressed="true"], .reaction-picker button[aria-pressed="true"] {
+  color: var(--accent);
+  border-color: var(--accent);
+  background-color: var(--raised);
+}
+.link-preview {
+  margin-top: 8px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 14px;
+  padding: 8px 12px;
+  background: var(--field);
+  border-left: 3px solid var(--accent);
+  max-width: min(360px, 100%);
+  text-align: left;
+}
+.link-preview:hover { background-color: var(--raised); }
+.link-preview span {
+  font-size: 12px;
+  color: var(--accent);
+  overflow-wrap: anywhere;
+}
+.link-preview strong {
+  grid-column: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.link-preview svg {
+  grid-area: 1 / 2 / 3;
+  color: var(--secondary);
+}
+.missed-calls {
+  list-style: none;
+  padding: 0;
+}
+.missed-calls li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border);
+}
+.missed-calls li > svg {
+  color: var(--error);
+  flex-shrink: 0;
+}
+.missed-calls li > div {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.missed-calls small {
+  display: block;
+  color: var(--secondary);
+}
 .message-quote, .reply-context {
   display: flex;
   align-items: center;
@@ -1179,6 +1277,21 @@ main {
 .call-status .status-dot {
   margin-right: 0;
 }
+.call-status .icon-button {
+  width: 30px;
+  height: 26px;
+  color: var(--accent);
+}
+.ping {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.ping[data-quality="Good"] { color: var(--positive); }
+.ping[data-quality="Fair"] { color: #f3ce82; }
+.ping[data-quality="Poor"] { color: var(--error); }
 .call-connection {
   min-width: 0;
   overflow-wrap: anywhere;
@@ -1510,6 +1623,62 @@ main {
   .auth-note {
     margin-top: 16px;
   }
+}
+/* Keep the original video elements mounted so incoming audio continues.
+   Hiding the timeline also prevents invisible messages being marked read. */
+.app-shell:has(.game-overlay) {
+  grid-template-columns: minmax(0, 1fr);
+}
+.app-shell:has(.game-overlay) > :not(main),
+main:has(.game-overlay) > :not(.game-overlay),
+.game-overlay .video-stage,
+.game-overlay .noise-suppression-toggle,
+.game-overlay .call-options,
+.game-overlay .call-error {
+  display: none;
+}
+.game-overlay {
+  display: grid;
+  align-content: center;
+  gap: 4px;
+  height: 100%;
+  max-height: 100%;
+  padding: 4px 12px;
+  border: 1px solid var(--field-border);
+}
+.game-overlay .call-status {
+  margin: 0;
+  justify-content: center;
+}
+.game-overlay .call-buttons {
+  margin: 0;
+  gap: 12px;
+}
+.game-overlay .call-buttons > .icon-button {
+  height: 36px;
+  width: 40px;
+}
+.game-overlay .call-connection,
+.game-overlay .overlay-peer {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  min-width: 0;
+}
+.game-overlay .overlay-peer {
+  color: var(--text);
+  margin-right: auto;
+  font-size: 14px;
+  cursor: move;
+  user-select: none;
+}
+.overlay-hint {
+  text-align: center;
+  color: var(--secondary);
+  cursor: move;
+  user-select: none;
+  font-size: 12px;
+  line-height: 18px;
 }
 @media (prefers-reduced-motion: reduce) {
   * {

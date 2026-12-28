@@ -77,6 +77,42 @@ internal class CallEngine(private val context: Context, val id: String, private 
     private var fallbackJob: Job? = null
     private val cameraChanges = Mutex()
     var status by mutableStateOf("Connecting directly…"); private set
+    var quality by mutableStateOf<CallQuality?>(null); private set
+    private var qualityJob: Job? = null
+
+    private fun clearQuality() {
+        qualityJob?.cancel()
+        qualityJob = null
+        quality = null
+    }
+
+    // Use the SDK's regular media statistics. No separate ping traffic or network calls.
+    private fun monitorQuality(read: (RTCStatsCollectorCallback) -> Unit) {
+        clearQuality()
+        qualityJob = scope.launch {
+            while (isActive && !stopped && session.isCurrent()) {
+                quality = try {
+                    withTimeoutOrNull(2_000) {
+                        suspendCancellableCoroutine<CallQuality?> { result ->
+                            read(RTCStatsCollectorCallback { report ->
+                                if (result.isActive) {
+                                    val stats = report?.statsMap?.values.orEmpty().map {
+                                        RouteStat(it.type, it.id, it.members)
+                                    }
+                                    result.resume(callQuality(stats))
+                                }
+                            })
+                        }
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
+                delay(5_000)
+            }
+        }
+    }
     internal var microphoneState by mutableStateOf(MicrophoneState.Unmuting); private set
     val muted: Boolean get() = microphoneState == MicrophoneState.Muted
     private val noisePreference = context.audioPreferences.noiseSuppression
@@ -148,7 +184,10 @@ internal class CallEngine(private val context: Context, val id: String, private 
                 override fun onSignalingChange(state: PeerConnection.SignalingState?) {}
                 override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) {
                     scope.launch {
+                        if (stopped || switching || transport != "direct") return@launch
                         connected=state==PeerConnection.IceConnectionState.CONNECTED || state==PeerConnection.IceConnectionState.COMPLETED
+                        if (!connected) clearQuality()
+                        else if (qualityJob == null) pc?.let { peer -> monitorQuality { peer.getStats(it) } }
                         if(connected) { fallbackJob?.cancel(); status="Connected directly" }
                         else if(state==PeerConnection.IceConnectionState.FAILED || state==PeerConnection.IceConnectionState.DISCONNECTED) { status="Reconnecting…"; scheduleFallback(7000) }
                     }
@@ -276,6 +315,7 @@ internal class CallEngine(private val context: Context, val id: String, private 
         } finally { switching = false }
     }
     private fun releaseFallback() {
+        clearQuality()
         microphone.replace(null)
         val old = room
         room = null
@@ -306,11 +346,11 @@ internal class CallEngine(private val context: Context, val id: String, private 
                 when(event) {
                     is RoomEvent.TrackSubscribed -> { if(event.track is io.livekit.android.room.track.VideoTrack) { if(event.publication.source==Track.Source.SCREEN_SHARE) lkScreen=event.track as io.livekit.android.room.track.VideoTrack else lkCamera=event.track as io.livekit.android.room.track.VideoTrack;renderVersion++ } }
                     is RoomEvent.TrackUnsubscribed -> { if(event.track==lkScreen)lkScreen=null;if(event.track==lkCamera)lkCamera=null;renderVersion++ }
-                    is RoomEvent.Reconnecting -> { microphone.replace(null);status="Reconnecting fallback…"; scope.launch { fallback() } }
-                    is RoomEvent.Reconnected -> { applyAudioRoute();microphone.replace(fallbackMicrophone(r));status="Connected through fallback" }
+                    is RoomEvent.Reconnecting -> { clearQuality();microphone.replace(null);status="Reconnecting fallback…"; scope.launch { fallback() } }
+                    is RoomEvent.Reconnected -> { applyAudioRoute();microphone.replace(fallbackMicrophone(r));status="Connected through fallback";monitorQuality { r.getPublisherRTCStats(it) } }
                     is RoomEvent.TrackPublished -> if(event.participant===r.localParticipant && event.publication.source==Track.Source.MICROPHONE) { applyAudioRoute();applyScreenAudio();microphone.refresh(fromTrackEvent=true) }
                     is RoomEvent.TrackUnmuted -> if(event.participant===r.localParticipant && event.publication.source==Track.Source.MICROPHONE) microphone.refresh(fromTrackEvent=true)
-                    is RoomEvent.Disconnected -> if(!stopped) { status="Reconnecting fallback…"; scope.launch { fallback() } }
+                    is RoomEvent.Disconnected -> if(!stopped) { clearQuality();status="Reconnecting fallback…"; scope.launch { fallback() } }
                     else -> Unit
                 }
             } }
@@ -321,6 +361,7 @@ internal class CallEngine(private val context: Context, val id: String, private 
             applyCameraIntent()
             if(stopped || room!==r)return
             status="Connected through fallback";renderVersion++
+            monitorQuality { r.getPublisherRTCStats(it) }
         }
     }
     suspend fun enableCamera(enabled: Boolean) {
@@ -485,6 +526,7 @@ internal class CallEngine(private val context: Context, val id: String, private 
         screenAudio=null;sharingAudio=false
     }
     private fun releaseDirect(){
+        clearQuality()
         // Close the sender before optional capture/resource cleanup can fail.
         runCatching { pc?.close() };runCatching { pc?.dispose() };pc=null;transceivers.clear();remoteCamera=null;remoteScreen=null
         runCatching { stopScreenAudio() }

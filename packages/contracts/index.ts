@@ -28,6 +28,7 @@ export interface Message {
   created_at: string;
   revision?: number;
   sync_revision?: number;
+  reactions?: { user_id: string; emoji: string }[];
   edited_at?: string | null;
   deleted_at?: string | null;
   reply_to?: string | null;

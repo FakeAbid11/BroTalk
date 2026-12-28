@@ -1,8 +1,11 @@
-BroTalk v0.1.12 introduces Onyx for Windows and Android (version code 14). Choose **Settings → Appearance → Onyx** for a near-black background with soft purple accents. Dark remains the default. Each device remembers your choice.
+BroTalk v0.1.13 adds chat reactions, copy, link previews, missed calls, connection quality and a game overlay for Windows and Android (version code 15).
 
-- On Android, a failed message stays beside Retry when the landscape keyboard leaves little room. The clock and system icons stay light when you open screen sharing.
-- Both apps show password errors beside the password field. Windows forms have clearer input outlines.
-- If you use v0.1.11, open Settings to check for the update or wait for the automatic prompt. From v0.1.10 or earlier, install the Windows setup file or signed Android APK manually once.
+- Hover over a message on Windows or tap its text on Android to copy it or choose an emoji. Select the same reaction to remove it.
+- Link previews show the first eligible web address and readable path text. BroTalk creates the preview locally without downloading the page or its images.
+- Open **Missed calls** to see the latest 50 unanswered incoming calls from current friends. Older calls stored only as ended cannot be recovered as missed.
+- Calls show quality and ping when WebRTC provides measurements. A relay reading measures the trip to the relay server and back.
+- Choose **Game overlay** during a call. Windows pins a compact window above windowed or borderless games. Escape restores BroTalk. Exclusive fullscreen games may cover it. On Android, select **More → Game overlay** on devices that allow picture-in-picture.
+- From v0.1.11 or later, check Settings for updates or wait for the automatic prompt. From v0.1.10 or earlier, install the Windows setup file or signed Android APK manually once.
 
 GitHub Actions builds and tests both apps. [Physical device checks](https://github.com/FakeAbid11/BroTalk/blob/main/docs/verification.md) are still pending for speech quality, mute behavior, live video corners, latency, CPU and battery use, and shared audio.
 
