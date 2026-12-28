@@ -1,4 +1,4 @@
-BroTalk v0.1.14 makes its Windows and Android game overlays more useful during calls (Android version code 16).
+BroTalk v0.1.14 makes its Windows and Android game overlays more useful during calls (version code 16).
 
 - On Windows, larger call controls show clear toggle states and include M for microphone, V for camera and S for sharing. Press Escape to return to BroTalk. Drag the caller name or status row to move the overlay.
 - On Android, picture-in-picture shows the caller, direct or relay route, measured call quality and mute or sharing state. Tap the PiP window to reveal Android's mute or unmute and end-call actions. Returning to BroTalk restores the full call screen. Dismissing PiP leaves the call running.
