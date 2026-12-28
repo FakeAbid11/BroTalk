@@ -462,7 +462,9 @@ internal class CallEngine(private val context: Context, val id: String, private 
     fun toggleSpeaker(){if(stopped)return;speaker=!speaker;applyAudioRoute()}
     suspend fun share(data: Intent, next: ScreenShare, replacing: ScreenShare?): Unit = shareChanges.withLock {
         if (stopped || !session.isCurrent() || activeShare !== replacing) return@withLock
-        check(ContextCompat.checkSelfPermission(context,Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED){"Microphone permission is required for screen sharing during a call"}
+        check(ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            "Microphone permission is required for screen sharing during a call"
+        }
         val r = room
         check(!switching && (r != null || (pc != null && transceivers.size == 4))) {
             "Wait for the call to connect before sharing your screen."
@@ -473,6 +475,9 @@ internal class CallEngine(private val context: Context, val id: String, private 
         if (stopped || switching || room !== r) return@withLock
         try {
             startCapture(data, next, r)
+            if (stopped || switching || room !== r) return@withLock
+            activeShare = next
+            if (replacing == null) request("call_media", obj("id" to id, "sharing" to true))
         } catch (failure: Exception) {
             if (!stopped && !switching && room === r) {
                 runCatching { releaseCapture() }
@@ -481,9 +486,6 @@ internal class CallEngine(private val context: Context, val id: String, private 
             if (failure is CancellationException) throw failure
             throw IllegalStateException("Couldn’t start screen sharing. Choose a screen again.", failure)
         }
-        if (stopped || switching || room !== r) return@withLock
-        activeShare = next
-        if (replacing == null) request("call_media", obj("id" to id, "sharing" to true))
     }
 
     private suspend fun startCapture(data: Intent, next: ScreenShare, r: Room?) {
@@ -495,7 +497,10 @@ internal class CallEngine(private val context: Context, val id: String, private 
             r.screenShareTrackCaptureDefaults=LocalVideoTrackOptions(isScreencast=true,captureParams=VideoCaptureParameter(dimensions.first,dimensions.second,fps))
             check(r.localParticipant.setScreenShareEnabled(true,ScreenCaptureParams(data,11,callNotification(context),onStop={launch{stopShare(next)}}))) {"Screen sharing could not start"}
             if(stopped || room!==r)return
-            if(deviceAudio&&Build.VERSION.SDK_INT>=29){
+            if (deviceAudio && Build.VERSION.SDK_INT >= 29) {
+                check(ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                    "Microphone permission was revoked while starting device audio"
+                }
                 val track=r.localParticipant.getTrackPublication(Track.Source.SCREEN_SHARE)?.track
                 screenAudio=ScreenAudioCapturer.createFromScreenShareTrack(track)?.apply{gain=0.7f}
                 applyScreenAudio();sharingAudio=screenAudio!=null
@@ -509,7 +514,10 @@ internal class CallEngine(private val context: Context, val id: String, private 
         screenSource=factory!!.createVideoSource(true)
         screenCapturer!!.initialize(screenHelper,context,screenSource!!.capturerObserver)
         screenCapturer!!.startCapture(dimensions.first,dimensions.second,fps)
-        if(deviceAudio&&Build.VERSION.SDK_INT>=29){
+        if (deviceAudio && Build.VERSION.SDK_INT >= 29) {
+            check(ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                "Microphone permission was revoked while starting device audio"
+            }
             screenAudio=ScreenAudioCapturer(screenCapturer!!.mediaProjection?:throw IllegalStateException("Screen capture stopped")).apply{gain=0.7f}
             applyScreenAudio();sharingAudio=true
         }
