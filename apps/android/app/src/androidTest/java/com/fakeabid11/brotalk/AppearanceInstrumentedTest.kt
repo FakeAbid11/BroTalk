@@ -1,0 +1,61 @@
+package com.fakeabid11.brotalk
+
+import android.content.Context
+import androidx.activity.ComponentActivity
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.core.graphics.ColorUtils
+import androidx.compose.ui.graphics.toArgb
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class AppearanceInstrumentedTest {
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test fun bothPalettesHaveReadableTextAndControlOutlines() {
+        for (option in Appearance.entries) {
+            val palette = option.palette
+            for (background in listOf(palette.Background, palette.Panel, palette.Raised, palette.Chat, palette.Selected)) {
+                for (text in listOf(palette.Text, palette.Secondary, palette.Muted, palette.Accent, palette.ErrorText)) {
+                    assertTrue("$option text $text on $background",
+                        ColorUtils.calculateContrast(text.toArgb(), background.toArgb()) >= 4.5)
+                }
+                assertTrue(ColorUtils.calculateContrast(palette.Muted.toArgb(), background.toArgb()) >= 3.0)
+            }
+            assertTrue(ColorUtils.calculateContrast(palette.OnAccent.toArgb(), palette.Accent.toArgb()) >= 4.5)
+        }
+    }
+
+    @Test fun updatePromptCanBeDeferredInEitherTheme() {
+        val visible = mutableStateOf(true)
+        val prefs = compose.activity.getSharedPreferences("brotalk_appearance", Context.MODE_PRIVATE)
+        prefs.edit().clear().commit()
+        try {
+            compose.setContent {
+                BroTalkTheme {
+                    Surface { AppearanceSettings() }
+                    if (visible.value) UpdatePrompt(BuildConfig.VERSION_NAME, { error("Unexpected install") }, { visible.value = false })
+                }
+            }
+            for (theme in listOf("dark", "onyx")) {
+                if (theme == "onyx") {
+                    compose.onNodeWithText("Onyx").performClick().assertIsSelected()
+                    compose.runOnIdle { visible.value = true }
+                }
+                compose.onNodeWithText("Install update").assertIsDisplayed()
+                compose.waitForIdle()
+                captureDisplay("$theme-update-prompt")
+                compose.onNodeWithText("Later").performClick()
+                compose.onNodeWithText("Install update").assertDoesNotExist()
+            }
+        } finally {
+            prefs.edit().clear().commit()
+        }
+    }
+}

@@ -54,8 +54,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
 
-private val Background = BroTalkColors.Background
-private val Panel = BroTalkColors.Panel
 class MainActivity : ComponentActivity() {
     var deepPeer by mutableStateOf<String?>(null)
     var deepCall by mutableStateOf<String?>(null)
@@ -200,6 +198,7 @@ private fun AuthScreen(onLogin: () -> Unit, onError: (String) -> Unit) {
 }
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable fun BroTalk(activity: MainActivity){
+    val panel = BroTalkColors.Panel
     var signedIn by remember {mutableStateOf(Api.session!=null)};var snapshot by remember {mutableStateOf<JSONObject?>(null)};var peer by remember {mutableStateOf<String?>(null)};var modal by remember {mutableStateOf("")};var error by remember {mutableStateOf("")};var search by remember {mutableStateOf("")};var lookup by remember {mutableStateOf<JSONObject?>(null)};var users by remember {mutableStateOf<List<JSONObject>>(emptyList())};var invites by remember {mutableStateOf<List<JSONObject>>(emptyList())};var pending by remember {mutableStateOf(false)}
     val scope=rememberCoroutineScope();val clipboard=LocalClipboardManager.current;val context=LocalContext.current;val snackbar=remember {SnackbarHostState()};val latestPeer by rememberUpdatedState(peer)
     var foregroundSync by remember { mutableStateOf<ForegroundSync?>(null) }
@@ -351,9 +350,11 @@ private fun AuthScreen(onLogin: () -> Unit, onError: (String) -> Unit) {
     // adjustResize may resize the root view instead of reporting an IME inset.
     // Measure the remaining space after either kind of keyboard adjustment.
     val chatVisible = signedIn && peer != null && !callExpanded
+    val background = if (chatVisible) BroTalkColors.Chat else BroTalkColors.Background
     BoxWithConstraints(Modifier.fillMaxSize().then(if (chatVisible) Modifier.imePadding() else Modifier)) {
     val compactComposer = chatVisible && maxHeight < 240.dp
-    Scaffold(snackbarHost={SnackbarHost(snackbar)},containerColor=Background,contentWindowInsets=WindowInsets.safeDrawing,topBar={if(signedIn&&!callExpanded&&!compactComposer)TopAppBar(title={Text(if(peer!=null)selected?.text("username")?:"Conversation" else "BroTalk",style=MaterialTheme.typography.titleLarge,maxLines=1,overflow=TextOverflow.Ellipsis)},navigationIcon={if(peer!=null)ActionIcon("Back",Icons.AutoMirrored.Filled.ArrowBack){peer=null}},colors=TopAppBarDefaults.topAppBarColors(containerColor=Panel),actions={
+    val splitComposer = compactComposer && maxWidth >= 480.dp
+    Scaffold(snackbarHost={SnackbarHost(snackbar)},containerColor=background,contentWindowInsets=WindowInsets.safeDrawing,topBar={if(signedIn&&!callExpanded&&!compactComposer)TopAppBar(title={Text(if(peer!=null)selected?.text("username")?:"Conversation" else "BroTalk",style=MaterialTheme.typography.titleLarge,maxLines=1,overflow=TextOverflow.Ellipsis)},navigationIcon={if(peer!=null)ActionIcon("Back",Icons.AutoMirrored.Filled.ArrowBack){peer=null}},colors=TopAppBarDefaults.topAppBarColors(containerColor=panel),actions={
         if (peer != null) {
             if (call == null) {
                 ActionIcon("Voice call", Icons.Default.Call) { requestCall("voice") }
@@ -402,6 +403,14 @@ private fun AuthScreen(onLogin: () -> Unit, onError: (String) -> Unit) {
             if(peer!=null){
                 val listState=key(account,peer){rememberLazyListState()}
                 val friendName = selected?.text("username") ?: "Friend"
+                // A landscape keyboard may leave less than one row for history. Keep the
+                // newest failure beside the draft, with an explicit way back to the full list.
+                val compactFailure = if (splitComposer && conversation.replyTo.value == null)
+                    conversation.pending.lastOrNull { !it.sending } else null
+                fun retryPending(item: PendingMessage) {
+                    val recipient = peer ?: return
+                    conversation.retry(item.id)?.let { sendMessage(conversation, recipient, it) }
+                }
                 val composerFocus = remember(conversation) { FocusRequester() }
                 var replyTo by conversation.replyTo
                 val reply = conversation.quote(replyTo)
@@ -425,10 +434,14 @@ private fun AuthScreen(onLogin: () -> Unit, onError: (String) -> Unit) {
                     }
                 }
                 var loadedOnce by remember(account,peer){mutableStateOf(false)}
-                LaunchedEffect(account,peer,messages.lastOrNull()?.text("id"),conversation.pending.size){
+                LaunchedEffect(account,peer,messages.lastOrNull()?.text("id"),conversation.pending.size,compactFailure != null){
                     val lastVisible=listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:0
                     val nearBottom=lastVisible>=listState.layoutInfo.totalItemsCount-3
-                    if((messages.isNotEmpty()||conversation.pending.isNotEmpty())&&(!loadedOnce||nearBottom)){listState.scrollToItem(messages.size+conversation.pending.size);loadedOnce=true}
+                    val pendingRows = if (compactFailure == null) conversation.pending.size else 0
+                    if((messages.isNotEmpty()||pendingRows > 0)&&(!loadedOnce||nearBottom)){
+                        listState.scrollToItem(messages.size+pendingRows)
+                        loadedOnce=true
+                    }
                 }
                 LaunchedEffect(account,peer,modal,callExpanded,conversation,activity.windowFocused){
                     if(modal.isNotEmpty()||callExpanded||!activity.windowFocused)return@LaunchedEffect
@@ -454,7 +467,7 @@ private fun AuthScreen(onLogin: () -> Unit, onError: (String) -> Unit) {
                         }
                     }
                 }
-                LazyColumn(Modifier.weight(1f).fillMaxWidth(),state=listState,contentPadding=PaddingValues(horizontal=16.dp,vertical=20.dp)){
+                LazyColumn(Modifier.weight(1f).fillMaxWidth(),state=listState,contentPadding=PaddingValues(horizontal=16.dp,vertical=if (compactComposer) 4.dp else 20.dp)){
                     item {
                         if(more&&messages.isNotEmpty())TextButton(onClick={
                             if(!conversation.historyBusy){
@@ -472,7 +485,7 @@ private fun AuthScreen(onLogin: () -> Unit, onError: (String) -> Unit) {
                                 }
                             }
                         }){Text("Earlier messages")}
-                        if (!more || messages.isEmpty()) {
+                        if (!compactComposer && (!more || messages.isEmpty())) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 Avatar(friendName, 48)
                                 Column(Modifier.weight(1f)) {
@@ -498,7 +511,7 @@ private fun AuthScreen(onLogin: () -> Unit, onError: (String) -> Unit) {
                             onChange = { change = it },
                         )
                     }
-                    items(conversation.pending, key = { "pending:${it.id}" }) { item ->
+                    if (compactFailure == null) items(conversation.pending, key = { "pending:${it.id}" }) { item ->
                         Row(
                             Modifier.fillMaxWidth().padding(top = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -514,30 +527,50 @@ private fun AuthScreen(onLogin: () -> Unit, onError: (String) -> Unit) {
                                     style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp),
                                 )
                             }
-                            if (!item.sending) TextButton(onClick = {
-                                val selectedPeer = peer
-                                if (selectedPeer != null) conversation.retry(item.id)?.let { sendMessage(conversation, selectedPeer, it) }
-                            }) { Text("Retry") }
+                            if (!item.sending) TextButton(onClick = { retryPending(item) }) { Text("Retry") }
                         }
                     }
                 }
                 if(!compactComposer && selected?.text("typing_peer")==Api.me&&runCatching {Instant.parse(selected.text("typing_at")).toEpochMilli()>System.currentTimeMillis()-6000}.getOrDefault(false))Text("${selected.text("username")} is typing…",style=MaterialTheme.typography.bodySmall,color=BroTalkColors.Muted,modifier=Modifier.padding(horizontal=16.dp,vertical=4.dp))
                 var lastTyping by remember(account, peer) { mutableLongStateOf(0) }
                 HorizontalDivider(color = BroTalkColors.Border)
-                if (reply != null) {
+                if (reply != null && !splitComposer) {
                     QuotePreview(
                         reply, account, friendName,
-                        Modifier.background(Panel).padding(horizontal = 12.dp, vertical = if (compactComposer) 0.dp else 4.dp),
+                        Modifier.background(panel).padding(horizontal = 12.dp, vertical = if (compactComposer) 0.dp else 4.dp),
                         compact = compactComposer, onCancel = { replyTo = null },
                     )
                 }
                 Row(
-                    Modifier.fillMaxWidth().background(Panel)
+                    Modifier.fillMaxWidth().background(panel)
                         .padding(horizontal = 12.dp, vertical = if (compactComposer) 4.dp else 12.dp),
                     verticalAlignment = if (compactComposer) Alignment.CenterVertically else Alignment.Bottom,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    if (compactComposer) {
+                    if (splitComposer && reply != null) {
+                        QuotePreview(reply, account, friendName, Modifier.fillMaxWidth(.38f),
+                            compact = true, onCancel = { replyTo = null })
+                    } else if (compactFailure != null) {
+                        Row(
+                            Modifier.fillMaxWidth(.43f).background(BroTalkColors.Raised, MaterialTheme.shapes.small),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(
+                                Modifier.weight(1f).clickable(onClickLabel = "Show failed messages") {
+                                    keyboard?.hide()
+                                }.padding(start = 10.dp, top = 4.dp, bottom = 4.dp),
+                            ) {
+                                Text("Not sent", color = BroTalkColors.ErrorText, style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(compactFailure.body, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.bodyMedium, color = BroTalkColors.Text)
+                            }
+                            TextButton(
+                                onClick = { retryPending(compactFailure) },
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("compact-retry"),
+                            ) { Text("Retry", maxLines = 1) }
+                        }
+                    } else if (compactComposer) {
                         Text(
                             selected?.text("username") ?: "Friend",
                             modifier = Modifier.widthIn(max = 104.dp),
@@ -556,6 +589,9 @@ private fun AuthScreen(onLogin: () -> Unit, onError: (String) -> Unit) {
                             }
                         },
                         placeholder = { Text("Message ${selected?.text("username") ?: "friend"}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        label = if (compactFailure != null || (reply != null && splitComposer)) {
+                            { Text(friendName, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                        } else null,
                         modifier = Modifier.weight(1f).focusRequester(composerFocus), maxLines = if (compactComposer) 1 else 5,
                         shape = MaterialTheme.shapes.small,
                     )
@@ -707,6 +743,9 @@ private fun AuthScreen(onLogin: () -> Unit, onError: (String) -> Unit) {
     }
     if(modal=="settings"){
         var old by remember {mutableStateOf("")};var new by remember {mutableStateOf("")}
+        var passwordAction by remember { mutableStateOf(false) }
+        val passwordError = if (passwordAction) dialogError else ""
+        val newPasswordError = passwordError.startsWith("Password must contain")
         val settingsList=rememberLazyListState()
         val errorBringIntoView=remember { BringIntoViewRequester() }
         AlertDialog(
@@ -720,7 +759,12 @@ private fun AuthScreen(onLogin: () -> Unit, onError: (String) -> Unit) {
                         focusManager.clearFocus(force=true)
                         keyboardController?.hide()
                         withFrameNanos { }
-                        settingsList.scrollToItem(1)
+                        // Show the field and its error in the same lazy item.
+                        settingsList.scrollToItem(when {
+                            newPasswordError -> 6
+                            passwordAction -> 5
+                            else -> 1
+                        })
                         withFrameNanos { }
                         errorBringIntoView.bringIntoView()
                     }
@@ -736,8 +780,9 @@ private fun AuthScreen(onLogin: () -> Unit, onError: (String) -> Unit) {
                         }
                     }
                     item("error") {
-                        if (dialogError.isNotEmpty()) DialogError(dialogError, Modifier.bringIntoViewRequester(errorBringIntoView))
+                        if (!passwordAction && dialogError.isNotEmpty()) DialogError(dialogError, Modifier.bringIntoViewRequester(errorBringIntoView))
                     }
+                    item("appearance") { AppearanceSettings() }
                     item("audio") {
                         Text("Audio", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 24.dp, bottom = 8.dp))
                         NoiseSuppressionSwitch()
@@ -747,17 +792,37 @@ private fun AuthScreen(onLogin: () -> Unit, onError: (String) -> Unit) {
                         Text("Change password",style=MaterialTheme.typography.titleMedium,modifier=Modifier.padding(top=24.dp,bottom=8.dp))
                     }
                     item("current-password") {
-                        OutlinedTextField(old,{old=it},label={Text("Current password")},singleLine=true,visualTransformation=PasswordVisualTransformation(),keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password),modifier=Modifier.fillMaxWidth())
+                        val invalid = passwordError.isNotEmpty() && !newPasswordError
+                        Column(Modifier.fillMaxWidth().then(if (invalid) Modifier.bringIntoViewRequester(errorBringIntoView) else Modifier)) {
+                            OutlinedTextField(
+                                old, { old = it; if (invalid) dialogError = "" }, readOnly = dialogBusy,
+                                label = { Text("Current password") }, singleLine = true,
+                                isError = invalid,
+                                visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            if (invalid) DialogError(passwordError)
+                        }
                     }
                     item("new-password") {
-                        OutlinedTextField(new,{new=it},label={Text("New password")},singleLine=true,visualTransformation=PasswordVisualTransformation(),keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password),modifier=Modifier.fillMaxWidth().padding(top=12.dp))
+                        Column(Modifier.fillMaxWidth().then(if (newPasswordError) Modifier.bringIntoViewRequester(errorBringIntoView) else Modifier)) {
+                            OutlinedTextField(
+                                new, { new = it; if (newPasswordError) dialogError = "" }, readOnly = dialogBusy,
+                                label = { Text("New password") }, singleLine = true, isError = newPasswordError,
+                                visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                modifier = Modifier.fillMaxWidth().padding(top=12.dp),
+                            )
+                            if (newPasswordError) DialogError(passwordError)
+                        }
                     }
                     item("change-password") {
                         OutlinedButton(
                             enabled = !dialogBusy && old.isNotEmpty() && new.isNotEmpty(),
                             shape = MaterialTheme.shapes.small,
                             modifier = Modifier.fillMaxWidth().padding(top = 12.dp).heightIn(min = 48.dp),
-                            onClick = { dialogRun { Api.call("password", obj("current_password" to old, "password" to new)); openDialog("") } },
+                            onClick = { passwordAction = true; dialogRun { Api.call("password", obj("current_password" to old, "password" to new)); openDialog("") } },
                         ) {
                             Text("Change password")
                         }
@@ -771,7 +836,7 @@ private fun AuthScreen(onLogin: () -> Unit, onError: (String) -> Unit) {
                     items((0 until blocks.length()).map {blocks.getString(it)}) { id ->
                         Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically) {
                             Text(snapshot?.optJSONArray("blocked_profiles")?.objects()?.find {it.text("id")==id}?.text("username")?:people.find {it.text("id")==id}?.text("username")?:"Blocked account",Modifier.weight(1f))
-                            TextButton(enabled=!dialogBusy,onClick={dialogRun {Api.call("unblock",obj("peer" to id));refresh()}}) {
+                            TextButton(enabled=!dialogBusy,onClick={passwordAction=false;dialogRun {Api.call("unblock",obj("peer" to id));refresh()}}) {
                                 Text("Unblock")
                             }
                         }
@@ -779,7 +844,7 @@ private fun AuthScreen(onLogin: () -> Unit, onError: (String) -> Unit) {
                     item {
                         if(blocks.length()==0)Text("No blocked users",color=BroTalkColors.Muted,style=MaterialTheme.typography.bodyMedium)
                         HorizontalDivider(color=BroTalkColors.Border,modifier=Modifier.padding(top=24.dp,bottom=8.dp))
-                        TextButton(enabled=!dialogBusy,onClick={dialogRun {CallRuntime.sessionEnded();Api.logout();Conversations.clear();signedIn=false;snapshot=null;peer=null;openDialog("")}}) {
+                        TextButton(enabled=!dialogBusy,onClick={passwordAction=false;dialogRun {CallRuntime.sessionEnded();Api.logout();Conversations.clear();signedIn=false;snapshot=null;peer=null;openDialog("")}}) {
                             Icon(Icons.AutoMirrored.Filled.ExitToApp,null)
                             Spacer(Modifier.width(8.dp))
                             Text("Log out")

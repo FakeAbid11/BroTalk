@@ -1,5 +1,11 @@
 # Verification record
 
+## v0.1.12
+
+Review the Dark and Onyx screenshots from **Verify and build** at all three desktop window sizes and on Android 14 and 15. Check the password error beside its field, the landscape retry preview with a new draft, the screen sharing status icons and the focus outlines. Confirm that switching themes applies immediately and survives a restart on each device.
+
+Windows browser previews and Android emulator fixtures use sample data. Check the v0.1.11 upgrade prompt, native system bars, keyboard behavior, and an actual call with screen sharing on physical devices.
+
 ## v0.1.11
 
 Verify replies, edited markers, deletion and quote refresh across two devices, including reconnecting after an older message changed. Confirm that a second account cannot change the first account’s messages. GitHub Actions runs database, client state, Windows interface and Android emulator checks. Release publication verifies the private downloads and GitHub digests.

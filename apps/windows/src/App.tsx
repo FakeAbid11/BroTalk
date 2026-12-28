@@ -60,15 +60,16 @@ import {
 import { CallMedia, type MediaState } from "./media";
 import { Conversations } from "./conversations";
 import { useUpdates } from "./use-updates";
+import { Appearance } from "./appearance";
 import { acceptOwnedCall, endCallRemotely, newerCall, reconcileCalls, OwnedCalls } from "./call-lifecycle";
 
 function BrandMark({ size = 40 }: { size?: number }) {
   return (
     <svg className="brand-mark" width={size} height={size} viewBox="0 0 1024 1024" aria-hidden="true">
-      <rect width="1024" height="1024" rx="240" fill="#24262b" />
-      <path d="M264 260h496a76 76 0 0 1 76 76v300a76 76 0 0 1-76 76H468L288 836V712h-24a76 76 0 0 1-76-76V336a76 76 0 0 1 76-76Z" fill="#8492ee" />
-      <rect x="318" y="398" width="388" height="48" rx="24" fill="#24262b" />
-      <rect x="318" y="518" width="270" height="48" rx="24" fill="#24262b" />
+      <rect width="1024" height="1024" rx="240" fill="var(--surface)" />
+      <path d="M264 260h496a76 76 0 0 1 76 76v300a76 76 0 0 1-76 76H468L288 836V712h-24a76 76 0 0 1-76-76V336a76 76 0 0 1 76-76Z" fill="var(--brand)" />
+      <rect x="318" y="398" width="388" height="48" rx="24" fill="var(--surface)" />
+      <rect x="318" y="518" width="270" height="48" rx="24" fill="var(--surface)" />
     </svg>
   );
 }
@@ -79,7 +80,7 @@ function Avatar({ name, small = false }: { name: string; small?: boolean }) {
       className={`avatar ${small ? "small" : ""}`}
       aria-hidden="true"
       style={{
-        background: ["#45495e", "#3d514b", "#57494b", "#504b3e"][
+        background: ["var(--avatar-iris)", "var(--avatar-green)", "var(--avatar-rose)", "var(--avatar-sand)"][
           name.split("").reduce((sum, character) => sum + character.charCodeAt(0), 0) % 4
         ],
       }}
@@ -179,6 +180,59 @@ function DialogError({ message }: { message: string }) {
     if (message) alert.current?.scrollIntoView({ block: "nearest" });
   }, [message]);
   return message ? <p ref={alert} role="alert" className="form-error">{message}</p> : null;
+}
+function PasswordForm() {
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const form = useRef<HTMLFormElement>(null);
+  const invalid = error === "Current password incorrect" ? "current"
+    : error.startsWith("Password must contain") ? "new" : null;
+
+  useLayoutEffect(() => {
+    if (!error) return;
+    const target = form.current?.querySelector<HTMLInputElement>('[aria-invalid="true"]');
+    target?.focus({ preventScroll: true });
+    target?.select();
+    form.current?.scrollIntoView({ block: "nearest" });
+  }, [error]);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy) return;
+    const data = new FormData(event.currentTarget);
+    setBusy(true);
+    setError("");
+    try {
+      // The password API signs us out after a successful change.
+      await api("password", { current_password: data.get("current"), password: data.get("new") });
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Couldn’t change password. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form className="password-form" ref={form} onSubmit={submit}>
+      <label>
+        Current password
+        <input name="current" type="password" required autoComplete="current-password"
+          readOnly={busy} aria-invalid={invalid === "current" || undefined}
+          aria-describedby={invalid === "current" ? "password-error" : undefined}
+          onChange={() => { if (invalid !== "new") setError(""); }} />
+      </label>
+      {invalid === "current" && <p role="alert" className="form-error" id="password-error">{error}</p>}
+      <label>
+        New password
+        <input name="new" type="password" minLength={10} maxLength={128} required autoComplete="new-password"
+          readOnly={busy} aria-invalid={invalid === "new" || undefined}
+          aria-describedby={invalid === "new" ? "password-error" : undefined}
+          onChange={() => { if (invalid !== "current") setError(""); }} />
+      </label>
+      {error && invalid !== "current" && <p role="alert" className="form-error" id="password-error">{error}</p>}
+      <button className="primary" disabled={busy}>{busy ? "Changing password…" : "Change password"}</button>
+    </form>
+  );
 }
 type MessageAction = { kind: "edit" | "delete"; id: string; revision: number };
 function MessageDialog({ action, message, onClose, onSave }: {
@@ -1666,6 +1720,7 @@ export default function App() {
       {modal === "settings" && (
         <Modal title="Settings" onClose={() => setModal("")}>
           <DialogError message={dialogError} />
+          <Appearance />
           {updates && <>
             <h3>Automatic updates</h3>
             <p role="status">{updates.status}</p>
@@ -1694,41 +1749,7 @@ export default function App() {
             Enable desktop notifications
           </button>
           <h3>Change password</h3>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              const form = new FormData(e.currentTarget);
-              execute(async () => {
-                await api("password", {
-                  current_password: form.get("current"),
-                  password: form.get("new"),
-                });
-                setModal("");
-              });
-            }}
-          >
-            <label>
-              Current password
-              <input
-                name="current"
-                type="password"
-                required
-                autoComplete="current-password"
-              />
-            </label>
-            <label>
-              New password
-              <input
-                name="new"
-                type="password"
-                minLength={10}
-                maxLength={128}
-                required
-                autoComplete="new-password"
-              />
-            </label>
-            <button className="primary">Change password</button>
-          </form>
+          <PasswordForm />
           <h3>Blocked users</h3>
           {!snapshot?.blocks.length && <p>No blocked users</p>}
           {snapshot?.blocks.map((id) => (

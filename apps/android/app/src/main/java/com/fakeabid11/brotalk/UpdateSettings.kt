@@ -168,13 +168,7 @@ internal fun rememberUpdates(
     val blocked = inCall || checking || installing || awaitingPermission != null
     if (update != null && showPrompt && !blocked && deferred != update.version) {
         val later = { deferred = update.version }
-        AlertDialog(
-            onDismissRequest = later,
-            title = { Text("BroTalk " + update.version + " is ready") },
-            text = { Text("Android will ask you to confirm the update. You may need to allow installs from BroTalk first. You can also install later from Settings.") },
-            confirmButton = { TextButton(onClick = install) { Text("Install update") } },
-            dismissButton = { TextButton(onClick = later) { Text("Later") } },
-        )
+        UpdatePrompt(update.version, install, later)
     }
     return UpdateControls(
         when {
@@ -196,5 +190,16 @@ internal fun rememberUpdates(
                 checkNumber += 1
             }
         },
+    )
+}
+
+@Composable
+internal fun UpdatePrompt(version: String, install: () -> Unit, later: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = later,
+        title = { Text("BroTalk $version is ready") },
+        text = { Text("Android will ask you to confirm the update. You may need to allow installs from BroTalk first. You can also install later from Settings.") },
+        confirmButton = { TextButton(onClick = install) { Text("Install update") } },
+        dismissButton = { TextButton(onClick = later) { Text("Later") } },
     )
 }

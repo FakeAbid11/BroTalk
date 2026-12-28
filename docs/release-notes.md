@@ -1,9 +1,8 @@
-BroTalk v0.1.11 adds message replies, editing, deletion and automatic updates on Windows and Android. Install the signed APK (version code 13) over your current Android app, or run the Windows installer once.
+BroTalk v0.1.12 introduces Onyx for Windows and Android (version code 14). Choose **Settings → Appearance → Onyx** for a near-black background with soft purple accents. Dark remains the default. Each device remembers your choice.
 
-- Open a message’s menu on Windows or tap and hold on Android to reply. Quotes follow edits and show “Message deleted” when their source is removed.
-- Edit or delete your own sent messages. Deletion requires confirmation and removes the text for both people after sync.
-- Signed-in apps automatically check for new versions and download verified updates outside calls. Choose Install or Later, or check again from Settings. Android may ask you to allow installs from BroTalk.
-- Older versions need one manual upgrade to receive the updater. Private update downloads work without GitHub access.
+- On Android, a failed message stays beside Retry when the landscape keyboard leaves little room. The clock and system icons stay light when you open screen sharing.
+- Both apps show password errors beside the password field. Windows forms have clearer input outlines.
+- If you use v0.1.11, open Settings to check for the update or wait for the automatic prompt. From v0.1.10 or earlier, install the Windows setup file or signed Android APK manually once.
 
 GitHub Actions builds and tests both apps. [Physical device checks](https://github.com/FakeAbid11/BroTalk/blob/main/docs/verification.md) are still pending for speech quality, mute behavior, live video corners, latency, CPU and battery use, and shared audio.
 

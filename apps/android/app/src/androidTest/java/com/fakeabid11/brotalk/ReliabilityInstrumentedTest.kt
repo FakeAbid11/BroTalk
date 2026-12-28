@@ -75,6 +75,7 @@ class ReliabilityInstrumentedTest {
         val normal=Configuration(context.resources.configuration).apply{fontScale=1f}
         @Suppress("DEPRECATION") context.resources.updateConfiguration(normal,context.resources.displayMetrics)
         context.getSharedPreferences("owned_call", Context.MODE_PRIVATE).edit().clear().commit()
+        context.getSharedPreferences("brotalk_appearance", Context.MODE_PRIVATE).edit().clear().commit()
         Conversations.clear()
         CallRuntime.dismissed.clear()
         Api.setTestSession(obj("user" to obj("id" to "actor"), "access_token" to "", "expires_at" to 9_999_999_999L))
@@ -110,6 +111,28 @@ class ReliabilityInstrumentedTest {
     private fun launch(peer: Boolean = false) {
         scenario=ActivityScenario.launch(Intent(context, MainActivity::class.java).apply {if(peer)putExtra("peer","friend")})
         compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription(if(peer)"Voice call" else "Settings").fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    @Test fun appearanceSwitchesImmediatelyAndSurvivesRecreation() {
+        launch()
+        val settings = compose.onNodeWithContentDescription("Settings")
+        settings.performClick()
+        val dark = compose.onNodeWithText("Dark")
+        val onyx = compose.onNodeWithText("Onyx")
+        dark.assertIsSelected()
+        capture("appearance-dark")
+        onyx.performClick().assertIsSelected()
+        dark.assertIsNotSelected()
+        capture("appearance-onyx")
+        compose.onNodeWithText("Done").performClick()
+        scenario!!.recreate()
+        compose.waitUntil(8_000) { compose.onAllNodesWithText("Bob").fetchSemanticsNodes().isNotEmpty() }
+        capture("onyx-friends")
+        settings.performClick()
+        onyx.assertIsSelected()
+        dark.performClick().assertIsSelected()
+        onyx.assertIsNotSelected()
+        assertEquals("Dark", context.getSharedPreferences("brotalk_appearance", Context.MODE_PRIVATE).getString("theme", null))
     }
 
     @Test fun openAnUnreadConversationFromFriends() {
@@ -160,6 +183,7 @@ class ReliabilityInstrumentedTest {
     }
 
     @Test fun replyAndEditThenDeleteWithConfirmation() {
+        context.getSharedPreferences("brotalk_appearance", Context.MODE_PRIVATE).edit().putString("theme", "Onyx").commit()
         val original = obj(
             "id" to "first", "sender" to "friend", "body" to "Which day?",
             "created_at" to "2026-12-27T18:10:00Z", "revision" to 1, "sync_revision" to 1,
@@ -202,18 +226,21 @@ class ReliabilityInstrumentedTest {
         compose.onNodeWithText("Reply").performClick()
         compose.onNodeWithContentDescription("Cancel reply").assertIsDisplayed()
         compose.onNode(hasSetTextAction()).performTextReplacement("Monday")
+        capture("onyx-reply")
         compose.onNodeWithContentDescription("Send message").performClick()
         compose.waitUntil(8_000) { compose.onAllNodesWithText("Monday").fetchSemanticsNodes().isNotEmpty() }
         compose.onNode(hasSetTextAction()).performTextReplacement("My draft")
         compose.onNodeWithText("Monday").performClick()
         compose.onNodeWithText("Edit").performClick()
         compose.onNode(hasSetTextAction() and hasAnyAncestor(isDialog())).performTextReplacement("Tuesday")
+        capture("onyx-edit")
         compose.onNodeWithText("Save").performClick()
         compose.onNodeWithText("Edited").assertExists()
         compose.onNodeWithText("My draft").assertExists()
         compose.onNodeWithText("Tuesday").performClick()
         compose.onNodeWithText("Delete").performClick()
         compose.onNodeWithText("Delete message?").assertIsDisplayed()
+        capture("onyx-delete")
         assertFalse("message_delete" in requests)
         compose.onNodeWithText("Delete").performClick()
         compose.onNodeWithText("Message deleted").assertExists()
@@ -352,10 +379,17 @@ class ReliabilityInstrumentedTest {
             assertTrue(engine.muted)
             assertTrue(AudioPreferences(context).noiseSuppression.value)
             capture("settings-audio")
+            compose.onNodeWithText("Onyx").performClick().assertIsSelected()
             compose.onNodeWithText("Done").performClick()
             compose.onNodeWithText("Return to call · Bob").performClick()
             switch.assertIsOn()
             compose.onNodeWithText("Ready when you unmute").assertIsDisplayed()
+            capture("onyx-call")
+            compose.onNodeWithContentDescription("Share screen").performClick()
+            compose.onNodeWithText("Start sharing").performScrollTo().assertIsDisplayed()
+            capture("onyx-share-options")
+            display.pressBack()
+            compose.waitUntil(8_000) { compose.onAllNodesWithText("Start sharing").fetchSemanticsNodes().isEmpty() }
 
             onMain { CallRuntime.coordinator!!.end() }
             compose.waitUntil(5_000) { CallRuntime.coordinator == null }
@@ -613,6 +647,18 @@ class ReliabilityInstrumentedTest {
     }
 
     @Test fun manyFailedMessagesKeepComposerReachableInLandscapeWithLargeText() {
+        val retried = CopyOnWriteArrayList<String>()
+        handler = { action, body ->
+            when (action) {
+                "snapshot" -> snapshot()
+                "message_sync", "messages" -> JSONArray()
+                "send" -> {
+                    retried += body.getString("body")
+                    throw IllegalStateException("Offline")
+                }
+                else -> JSONObject()
+            }
+        }
         onMain {
             val conversation=Conversations.get("actor","friend")
             repeat(12){index->
@@ -637,6 +683,11 @@ class ReliabilityInstrumentedTest {
             capture("failed-messages-landscape-large-text")
         }
         compose.onNodeWithText("New draft").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
+        compose.onNodeWithText("Failed message 11").assertIsDisplayed()
+        compose.onNodeWithTag("compact-retry").assertIsDisplayed().assertHeightIsAtLeast(48.dp).performClick()
+        compose.waitUntil(5_000) { retried.isNotEmpty() }
+        assertEquals(listOf("Failed message 11"), retried.toList())
+        compose.onNodeWithText("New draft").assertIsDisplayed()
         compose.onNodeWithContentDescription("Send message").assertIsDisplayed().assertIsEnabled()
             .assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
         UiDevice.getInstance(InstrumentationRegistry.getInstrumentation()).pressBack()
@@ -741,6 +792,7 @@ class ReliabilityInstrumentedTest {
         capture("password-error-before-visibility-check")
         compose.waitUntil(5_000){runCatching {compose.onNodeWithText("Current password is incorrect").assertIsDisplayed()}.isSuccess}
         capture("password-error-landscape-large-text")
+        compose.onNodeWithText("Current password").assertIsDisplayed()
         compose.onNodeWithText("Current password is incorrect").assertIsDisplayed()
         compose.onNodeWithText("Done").assertIsDisplayed().performClick()
     }
