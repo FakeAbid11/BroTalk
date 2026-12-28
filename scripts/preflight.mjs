@@ -82,11 +82,26 @@ if (!pooler.ok)
 const poolerConfigs = await pooler.json();
 if (!poolerConfigs.some((config) => config.database_type === "PRIMARY" && config.connection_string))
   throw new Error("Supabase did not return a primary IPv4 connection pooler for deployment");
-const health = await fetch(`${e.SUPABASE_URL}/auth/v1/health`, {
-  headers: { apikey: e.SUPABASE_PUBLISHABLE_KEY },
-});
-if (!health.ok)
-  throw new Error(`Supabase publishable key rejected (${health.status})`);
+// A restored project may report ACTIVE_HEALTHY before its DNS record and
+// public Auth endpoint are available. Never retry a rejected credential.
+const authDeadline = Date.now() + 120_000;
+for (;;) {
+  try {
+    const health = await fetch(`${e.SUPABASE_URL}/auth/v1/health`, {
+      headers: { apikey: e.SUPABASE_PUBLISHABLE_KEY },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (health.ok) break;
+    if (![502, 503, 504].includes(health.status) || Date.now() >= authDeadline)
+      throw new Error(`Supabase Auth health check failed (${health.status})`);
+  } catch (error) {
+    const temporary = error.name === "TimeoutError" ||
+      ["ENOTFOUND", "EAI_AGAIN", "ECONNRESET", "ETIMEDOUT"].includes(error.cause?.code);
+    if (!temporary || Date.now() >= authDeadline) throw error;
+  }
+  console.log("Waiting for the public Supabase Auth endpoint.");
+  await new Promise((resolve) => setTimeout(resolve, 10_000));
+}
 const base64 = (value) =>
   Buffer.from(JSON.stringify(value)).toString("base64url");
 const now = Math.floor(Date.now() / 1000);
