@@ -13,7 +13,7 @@ async function request(path, body, method = "POST") {
   });
 }
 
-for (const action of ["snapshot", "owner_users", "call_token"]) {
+for (const action of ["snapshot", "owner_users", "call_token", "update", "message_sync", "message_edit", "message_delete"]) {
   const response = await request("/functions/v1/api", { action, body: {} });
   if (response.status !== 401)
     throw new Error(`Unauthenticated ${action} returned ${response.status}, expected 401`);

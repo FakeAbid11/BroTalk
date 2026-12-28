@@ -8,17 +8,21 @@ All verification, compilation, and packaging runs in GitHub Actions. Development
 
 ## Install
 
-Download the Windows `-setup.exe` or Android `.apk` from this repository's Releases page. Windows requires Windows 10/11 x64 and WebView2. The installer offers the runtime if it is missing. Android requires Android 8 or newer on ARM64, 32-bit ARM or x86-64. Allow installation from your browser or file manager when Android asks.
+Download the Windows `-setup.exe` or Android `.apk` from the [latest public release](https://github.com/FakeAbid11/BroTalk/releases/latest). Anyone can download the app. A friend needs a single-use invitation to register. If you use v0.1.10 or earlier, install the latest release manually once to enable automatic updates.
+
+Windows requires Windows 10/11 x64 and WebView2. The installer offers the runtime if it is missing. Android requires Android 8 or newer on ARM64, 32-bit ARM or x86-64. Allow installation from your browser or file manager when Android asks.
 
 The Windows installer has no purchased publisher certificate. Android releases are signed with the same protected key so later APKs can update an existing installation.
+
+Starting with v0.1.11, signed-in apps check for newer stable versions at startup and every six hours. BroTalk downloads the update, verifies it and asks when to install. Use **Settings** to retry or install a deferred update. Calls take priority. Android can ask you to allow BroTalk as an installation source.
 
 ## Get started
 
 The owner opens **Owner setup**, enters `FakeAbid`, chooses a password, and supplies the privately stored setup code. After signing in, **Owner controls** creates single-use invitations. Friends register using their username, password, and invitation, then sign in with only username and password.
 
-Add friends by username and accept their requests to exchange messages or start calls. Screen sharing asks for system permission each time it starts. Quality settings apply to the next sharing session and depend on the source device and connection.
+Add friends by username and accept their requests to exchange messages or start calls. Open a message menu on Windows or press and hold a message on Android to reply, edit your own text or delete your own message for both people. Quotes reflect edits and deletions after sync. Screen sharing asks for system permission each time it starts. Quality settings apply to the next sharing session and depend on the source device and connection.
 
-See [operations](docs/operations.md) for account recovery, signing backups, and free quotas, [call audio](docs/call-audio.md) for microphone noise suppression settings, and [verification](docs/verification.md) for automated results and remaining device checks. The repository is private; friends need repository access to download a release, or the owner can share its installers directly.
+See [operations](docs/operations.md) for account recovery, signing backups, and free quotas, [call audio](docs/call-audio.md) for microphone noise suppression settings, and [verification](docs/verification.md) for automated results and remaining device checks.
 
 ## Development
 

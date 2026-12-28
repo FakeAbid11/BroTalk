@@ -30,6 +30,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -237,7 +239,7 @@ private fun AuthScreen(onLogin: () -> Unit, onError: (String) -> Unit) {
     fun sendMessage(target:ConversationState, selectedPeer:String, item:PendingMessage){
         val session=CallSession.capture()
         scope.launch {
-            try {val result=Api.callAt(session.revision,"send",obj("peer" to selectedPeer,"id" to item.id,"body" to item.body)) as JSONObject
+            try {val result=Api.callAt(session.revision,"send",item.request(selectedPeer)) as JSONObject
                 if(session.isCurrent()){target.sent(item.id,result);refresh()}
             }catch(cancelled:CancellationException){target.failed(item.id,"Send interrupted. Retry when connected.");syncSession();throw cancelled}
             catch(failure:Exception){if(session.isCurrent())target.failed(item.id,failure.message?:"Message could not be sent");syncSession()}
@@ -304,8 +306,8 @@ private fun AuthScreen(onLogin: () -> Unit, onError: (String) -> Unit) {
                     if(selected!=null&&current()){
                         val cursor=target.confirmed
                         val body=obj("peer" to selected)
-                        if(cursor!=null){body.put("after",cursor.at);body.put("after_id",cursor.id)}
-                        val incoming=(Api.callAt(revision,"messages",body) as JSONArray).objects()
+                        if(cursor!=null)body.put("after_revision",cursor)
+                        val incoming=(Api.callAt(revision,"message_sync",body) as JSONArray).objects()
                         currentCoroutineContext().ensureActive()
                         if(current()&&latestPeer==selected&&latestConversation===target){
                             target.receive(incoming)
@@ -336,6 +338,13 @@ private fun AuthScreen(onLogin: () -> Unit, onError: (String) -> Unit) {
     var expandedCall by remember(call?.text("id")) { mutableStateOf(true) }
     LaunchedEffect(openedCall,call?.text("id")){if(openedCall!=null){if(call?.text("id")==openedCall)expandedCall=true;openedCall=null}}
     val callExpanded=call!=null&&expandedCall
+    val updateControls = if (signedIn && !BuildConfig.DEBUG) key(authRevision) {
+        rememberUpdates(
+            activity, authRevision,
+            inCall = call != null || pendingCall != null || CallRuntime.coordinator?.closed == false,
+            showPrompt = modal.isEmpty() && peer == null && me != null,
+        )
+    } else null
     val keyboard=LocalSoftwareKeyboardController.current
     LaunchedEffect(call?.text("id"),callExpanded) { if(callExpanded) { keyboard?.hide();openDialog("") } }
     BackHandler(peer!=null&&!callExpanded){peer=null}
@@ -392,6 +401,29 @@ private fun AuthScreen(onLogin: () -> Unit, onError: (String) -> Unit) {
             if(!callExpanded){
             if(peer!=null){
                 val listState=key(account,peer){rememberLazyListState()}
+                val friendName = selected?.text("username") ?: "Friend"
+                val composerFocus = remember(conversation) { FocusRequester() }
+                var replyTo by conversation.replyTo
+                val reply = conversation.quote(replyTo)
+                var change by remember(conversation) { mutableStateOf<MessageChange?>(null) }
+                change?.let { request ->
+                    val current = messages.find { it.text("id") == request.id && !it.isDeleted && it.text("sender") == account }
+                    val recipient = peer
+                    if (current != null && recipient != null) {
+                        MessageChangeDialog(request, current, onClose = { change = null }) { value ->
+                            val body = obj("peer" to recipient, "id" to request.id, "revision" to request.revision)
+                            if (!request.delete) body.put("body", value)
+                            val action = if (request.delete) "message_delete" else "message_edit"
+                            try {
+                                val result = Api.callAt(Api.sessionRevision, action, body) as JSONObject
+                                conversation.merge(listOf(result))
+                            } finally {
+                                syncSession()
+                                refresh()
+                            }
+                        }
+                    }
+                }
                 var loadedOnce by remember(account,peer){mutableStateOf(false)}
                 LaunchedEffect(account,peer,messages.lastOrNull()?.text("id"),conversation.pending.size){
                     val lastVisible=listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:0
@@ -404,7 +436,7 @@ private fun AuthScreen(onLogin: () -> Unit, onError: (String) -> Unit) {
                     val session=CallSession.capture()
                     activity.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED){
                         snapshotFlow {
-                            listState.layoutInfo.visibleItemsInfo.mapNotNull {info->messages.find {it.text("id")==info.key && it.text("sender")==selectedPeer}}
+                            listState.layoutInfo.visibleItemsInfo.mapNotNull {info->messages.find {it.text("id")==info.key && it.text("sender")==selectedPeer && !it.isDeleted}}
                                 .maxWithOrNull(compareBy({it.text("created_at")},{it.text("id")}))?.text("id")
                         }.collectLatest {id->
                             if(id!=null&&id!=conversation.lastRead&&session.isCurrent()&&latestModal.isEmpty()){
@@ -441,7 +473,6 @@ private fun AuthScreen(onLogin: () -> Unit, onError: (String) -> Unit) {
                             }
                         }){Text("Earlier messages")}
                         if (!more || messages.isEmpty()) {
-                            val friendName = selected?.text("username") ?: "Friend"
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 Avatar(friendName, 48)
                                 Column(Modifier.weight(1f)) {
@@ -456,7 +487,16 @@ private fun AuthScreen(onLogin: () -> Unit, onError: (String) -> Unit) {
                     itemsIndexed(timeline, key = { _, message -> message.text("id") }) { index, message ->
                         val name = if (message.text("sender") == account) me?.text("username") ?: "You"
                             else selected?.text("username") ?: "Friend"
-                        ChatMessage(timeline.getOrNull(index - 1), message, name)
+                        ChatMessage(
+                            timeline.getOrNull(index - 1), message, name, account, friendName,
+                            quote = conversation.quote(message.text("reply_to")),
+                            onReply = {
+                                replyTo = message.text("id")
+                                composerFocus.requestFocus()
+                                keyboard?.show()
+                            },
+                            onChange = { change = it },
+                        )
                     }
                     items(conversation.pending, key = { "pending:${it.id}" }) { item ->
                         Row(
@@ -466,6 +506,7 @@ private fun AuthScreen(onLogin: () -> Unit, onError: (String) -> Unit) {
                         ) {
                             Avatar(me?.text("username") ?: "You", 32)
                             Column(Modifier.weight(1f)) {
+                                conversation.quote(item.replyTo)?.let { QuotePreview(it, account, friendName) }
                                 Text(item.body, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 Text(
                                     if (item.sending) "Sending…" else item.error.ifBlank { "Couldn’t send" },
@@ -483,6 +524,13 @@ private fun AuthScreen(onLogin: () -> Unit, onError: (String) -> Unit) {
                 if(!compactComposer && selected?.text("typing_peer")==Api.me&&runCatching {Instant.parse(selected.text("typing_at")).toEpochMilli()>System.currentTimeMillis()-6000}.getOrDefault(false))Text("${selected.text("username")} is typing…",style=MaterialTheme.typography.bodySmall,color=BroTalkColors.Muted,modifier=Modifier.padding(horizontal=16.dp,vertical=4.dp))
                 var lastTyping by remember(account, peer) { mutableLongStateOf(0) }
                 HorizontalDivider(color = BroTalkColors.Border)
+                if (reply != null) {
+                    QuotePreview(
+                        reply, account, friendName,
+                        Modifier.background(Panel).padding(horizontal = 12.dp, vertical = if (compactComposer) 0.dp else 4.dp),
+                        compact = compactComposer, onCancel = { replyTo = null },
+                    )
+                }
                 Row(
                     Modifier.fillMaxWidth().background(Panel)
                         .padding(horizontal = 12.dp, vertical = if (compactComposer) 4.dp else 12.dp),
@@ -508,12 +556,12 @@ private fun AuthScreen(onLogin: () -> Unit, onError: (String) -> Unit) {
                             }
                         },
                         placeholder = { Text("Message ${selected?.text("username") ?: "friend"}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        modifier = Modifier.weight(1f), maxLines = if (compactComposer) 1 else 5,
+                        modifier = Modifier.weight(1f).focusRequester(composerFocus), maxLines = if (compactComposer) 1 else 5,
                         shape = MaterialTheme.shapes.small,
                     )
                     FilledIconButton(
                         onClick={peer?.let {selectedPeer->conversation.beginSend()?.let {sendMessage(conversation,selectedPeer,it)}}},
-                        enabled=draft.isNotBlank(),
+                        enabled=draft.isNotBlank() && (replyTo == null || reply?.deleted == false),
                         modifier=Modifier.size(56.dp),
                         shape=MaterialTheme.shapes.small,
                     ) { Icon(Icons.AutoMirrored.Filled.Send,"Send message",modifier=Modifier.size(24.dp)) }
@@ -714,6 +762,7 @@ private fun AuthScreen(onLogin: () -> Unit, onError: (String) -> Unit) {
                             Text("Change password")
                         }
                     }
+                    if (updateControls != null) item("updates") { UpdateSettings(updateControls) }
                     item("blocks-heading") {
                         HorizontalDivider(color=BroTalkColors.Border,modifier=Modifier.padding(top=16.dp))
                         Text("Blocked users",style=MaterialTheme.typography.titleMedium,modifier=Modifier.padding(top=24.dp,bottom=8.dp))

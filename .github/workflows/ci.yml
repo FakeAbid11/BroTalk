@@ -75,6 +75,12 @@ jobs:
           LIVEKIT_API_KEY: ${{ secrets.LIVEKIT_API_KEY }}
           LIVEKIT_API_SECRET: ${{ secrets.LIVEKIT_API_SECRET }}
           OWNER_SETUP_CODE: ${{ secrets.OWNER_SETUP_CODE }}
+      - name: Check private update storage and the pinned Windows signer
+        run: node scripts/publish-updates.mjs --check
+        env:
+          WINDOWS_UPDATE_SIGNING_KEY: ${{ secrets.WINDOWS_UPDATE_SIGNING_KEY }}
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
       - run: npm run build:web
       - name: Capture isolated interface previews
         run: |

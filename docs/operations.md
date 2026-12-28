@@ -40,4 +40,12 @@ The owner can recover their account from Supabase SQL Editor using their adminis
 
 Only apply reviewed migrations. Back up important data before changing schemas. Free Supabase does not include automatic database backups. Keep backups encrypted outside the repository. Short-lived call signals can be purged by the service-only `public.maintenance()` function.
 
-Friends need repository access to download private GitHub releases, or the owner can share installers directly. Do not embed a GitHub access token into clients for automatic updates. Initial updates are manual installer/APK replacements.
+## Private application updates
+
+For a first installation or an upgrade from v0.1.10 or earlier, download the installer from the [latest public GitHub release](https://github.com/FakeAbid11/BroTalk/releases/latest). After that, signed-in clients use the authenticated update endpoint. No GitHub credential goes into either app. Both apps check for newer stable versions, download over HTTPS and verify size and SHA-256. Android checks package identity, version code and the installed signer. Windows verifies a detached P-256 signature over the version and installer hash before saving and again before launch. Windows may still display an unknown publisher warning.
+
+Keep the Windows private signing key in the GitHub Actions secret `WINDOWS_UPDATE_SIGNING_KEY` as base64 PKCS8. The public pin in `ci/windows-update.json` must match. Losing the key requires manually distributing a trusted build with a new pin. Do not replace the pin to work around a failed check.
+
+**Publish release** requires successful build and deployment runs for the same main commit. It uploads each installer in 5 MiB parts to the private Supabase Storage bucket `brotalk-updates`, downloads the parts through 30-minute signed URLs, and verifies both SHA-256 digests. It then verifies the GitHub release assets before updating `latest.json`. If a network error interrupts publication, run the workflow again with the same inputs. Never make this bucket public. Keep its object policies restricted to the backend. Monitor storage and bandwidth quotas. Retain the latest and previous versions and remove only obsolete version folders after all signed links expire.
+
+An install still needs user confirmation. On Android, allow BroTalk to install apps when prompted. Defer or retry in Settings. A failed update does not end chat or calls.

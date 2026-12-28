@@ -1,3 +1,4 @@
+import { updateBucket, updateParts } from "./updates.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.89.0";
 import { AccessToken, RoomServiceClient } from "npm:livekit-server-sdk@2.15.0";
 import { SignJWT, importPKCS8, decodeJwt } from "npm:jose@6.1.3";
@@ -279,6 +280,22 @@ Deno.serve(async (req) => {
         { error: "Slow down and try again" },
         { status: 429, headers },
       );
+    if (action === "update") {
+      const bucket = admin.storage.from(updateBucket);
+      const { data: file, error: missing } = await bucket.download("latest.json");
+      if (missing || !file || file.size > 4096) throw new Error("Updates unavailable");
+      const update = updateParts(body.platform, body.version, JSON.parse(await file.text()));
+      if (!update) return Response.json({ available: false }, { headers });
+      const { paths, ...info } = update;
+      const { data: links, error: failed } = await bucket.createSignedUrls(paths, 1800);
+      if (failed || !links) throw new Error("Updates unavailable");
+      const urls = paths.map((path) => {
+        const link = links.find((item) => item.path === path && !item.error);
+        if (!link?.signedUrl) throw new Error("Updates unavailable");
+        return link.signedUrl;
+      });
+      return Response.json({ available: true, ...info, urls }, { headers });
+    }
     if (action === "password") {
       password(body.password);
       const { error } = await authClient().auth.signInWithPassword({

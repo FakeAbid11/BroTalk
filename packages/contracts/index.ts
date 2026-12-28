@@ -13,12 +13,25 @@ export interface Friendship {
   recipient: string;
   status: "pending" | "accepted";
 }
+export interface MessagePreview {
+  id: string;
+  sender: string;
+  body: string;
+  revision: number;
+  deleted_at?: string | null;
+}
 export interface Message {
   id: string;
   sender: string;
   recipient: string;
   body: string;
   created_at: string;
+  revision?: number;
+  sync_revision?: number;
+  edited_at?: string | null;
+  deleted_at?: string | null;
+  reply_to?: string | null;
+  reply?: MessagePreview | null;
   pending?: boolean;
   failed?: boolean;
 }
@@ -67,14 +80,42 @@ export function otherParty(call: Call, me: string) {
 export function activeCall(calls: Call[]) {
   return calls.find((c) => c.status === "ringing" || c.status === "active");
 }
+export function previewOf(message: Message): MessagePreview {
+  const { id, sender, revision, body, deleted_at } = message;
+  return { id, sender, revision: revision ?? 0, deleted_at,
+    body: deleted_at ? "Message deleted" : Array.from(body).slice(0, 160).join("") };
+}
+export type MessagePosition = Pick<Message, "id" | "created_at">;
+export function messageOrder(a: MessagePosition, b: MessagePosition) {
+  return a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id);
+}
 export function mergeMessages(
   existing: Message[],
   incoming: Message[],
 ): Message[] {
   const items = new Map(existing.map((m) => [m.id, m]));
-  for (const message of incoming) items.set(message.id, message);
-  return [...items.values()].sort(
-    (a, b) =>
-      a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id),
-  );
+  // Quotes have their own revisions. A history page or send response can
+  // arrive after an edit, even when the reply itself hasn't changed.
+  const previews = new Map<string, MessagePreview>();
+  for (const message of [...existing, ...incoming]) {
+    const quote = message.reply;
+    if (quote && quote.revision > (previews.get(quote.id)?.revision ?? -1))
+      previews.set(quote.id, quote);
+  }
+  for (const message of incoming) {
+    const current = items.get(message.id);
+    if (current && (current.revision ?? 0) > (message.revision ?? 0)) continue;
+    if (current && !current.pending && !current.failed && (message.pending || message.failed)) continue;
+    items.set(message.id, message);
+  }
+  for (const [id, preview] of previews) {
+    const source = items.get(id);
+    if (source && (source.revision ?? 0) >= preview.revision)
+      previews.set(id, previewOf(source));
+  }
+  for (const [id, message] of items) {
+    const reply = message.reply_to && previews.get(message.reply_to);
+    if (reply && reply !== message.reply) items.set(id, { ...message, reply });
+  }
+  return [...items.values()].sort(messageOrder);
 }

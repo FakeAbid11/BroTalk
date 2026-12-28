@@ -94,6 +94,19 @@ do $$ declare a uuid='00000000-0000-0000-0000-000000000001'; b uuid='00000000-00
  if public.validate_session(a,floor(extract(epoch from now()))::bigint) then raise exception 'Session issued in the same second survived revocation'; end if;
 end $$;
 
+-- Expected authorization and validation failures must be deliberate application errors.
+create function pg_temp.expect_rejection(actor uuid, action text, payload jsonb, expected text)
+returns void language plpgsql as $$
+begin
+ begin
+  perform public.command(actor,action,payload);
+ exception when raise_exception then
+  if sqlerrm=expected then return; end if;
+  raise;
+ end;
+ raise exception 'Unexpected success for %',action;
+end $$;
+
 -- Isolated accounts keep the permission checks below independent of these fixtures.
 insert into auth.users values('00000000-0000-0000-0000-000000000004'),('00000000-0000-0000-0000-000000000005'),('00000000-0000-0000-0000-000000000006');
 insert into public.profiles(id,username) values('00000000-0000-0000-0000-000000000004','Writer'),('00000000-0000-0000-0000-000000000005','Reader'),('00000000-0000-0000-0000-000000000006','Unrelated');
@@ -105,12 +118,12 @@ declare
  expected_id uuid; count_seen int=0; pages int=0; invalid_body jsonb;
 begin
  -- Every group of 20 has the same timestamp; page boundaries bisect ties.
- insert into public.messages(id,sender,recipient,body,created_at)
+ insert into public.messages(id,sender,recipient,body,created_at,revision)
  select ('20000000-0000-0000-0000-'||lpad(i::text,12,'0'))::uuid,
   case when i%2=0 then reader else writer end,case when i%2=0 then writer else reader end,
-  'Catch-up '||i,timestamptz '2026-01-01T00:00:00Z'+((i-1)/20)*interval '1 second'
+  'Catch-up '||i,timestamptz '2026-01-01T00:00:00Z'+((i-1)/20)*interval '1 second',i
  from generate_series(1,125) i;
- insert into public.messages(id,sender,recipient,body,created_at) values('2fffffff-0000-0000-0000-000000000001',outsider,reader,'Other conversation','2026-01-01T00:00:00Z');
+ insert into public.messages(id,sender,recipient,body,created_at,revision) values('2fffffff-0000-0000-0000-000000000001',outsider,reader,'Other conversation','2026-01-01T00:00:00Z',1);
  loop
   page=public.command(reader,'messages',jsonb_build_object('peer',writer,'after',cursor_time,'after_id',cursor_id));
   exit when jsonb_array_length(page)=0;
@@ -142,6 +155,82 @@ begin
    raise exception 'Invalid cursor accepted';
   exception when others then if SQLERRM='Invalid cursor accepted' then raise; end if; end;
  end loop;
+ -- The newest change can be much older than the latest chronological page.
+ declare
+  original uuid='20000000-0000-0000-0000-000000000001';
+  target jsonb=jsonb_build_object('id',original,'peer',reader,'revision',1,'body',repeat('ক',170));
+  quote jsonb=jsonb_build_object('id',extensions.gen_random_uuid(),'peer',writer,'body','Reply','reply_to',original);
+  edited jsonb; saved jsonb; removed jsonb; message_action text;
+ begin
+  if has_table_privilege('authenticated','public.messages','UPDATE')
+    or has_table_privilege('authenticated','public.messages','DELETE')
+    or has_function_privilege('authenticated','private.message_json(public.messages)','EXECUTE')
+  then raise exception 'Direct message mutation or preview access granted'; end if;
+  perform pg_temp.expect_rejection(writer,'message_edit',target,'Add this person as a friend before messaging');
+  insert into public.friendships(requester,recipient,status) values(writer,reader,'accepted'),(writer,outsider,'accepted');
+  foreach message_action in array array['message_edit','message_delete'] loop
+   perform pg_temp.expect_rejection(reader,message_action,target||jsonb_build_object('peer',writer),'Message changed or unavailable');
+   perform pg_temp.expect_rejection(writer,message_action,target||jsonb_build_object('peer',outsider),'Message changed or unavailable');
+   perform pg_temp.expect_rejection(writer,message_action,target-'revision','Invalid message revision');
+  end loop;
+  perform pg_temp.expect_rejection(writer,'message_edit',target||jsonb_build_object('body',E' \n\t'),'Message is empty');
+  perform pg_temp.expect_rejection(reader,'send',quote||jsonb_build_object('reply_to','2fffffff-0000-0000-0000-000000000001'),'Reply unavailable');
+  perform pg_temp.expect_rejection(reader,'message_sync',jsonb_build_object('peer',writer,'after_revision',-1),'Invalid sync revision');
+  if public.command(outsider,'message_sync',jsonb_build_object('peer',writer)) is distinct from '[]'::jsonb
+  then raise exception 'Another conversation was exposed'; end if;
+
+  edited=public.command(writer,'message_edit',target);
+  if edited->>'edited_at' is null or (edited->>'created_at')::timestamptz is distinct from timestamptz '2026-01-01T00:00:00Z'
+    or edited->>'revision' is distinct from '126' or edited->>'body' is distinct from target->>'body'
+  then raise exception 'Edit failed to preserve identity and order'; end if;
+  foreach message_action in array array['message_edit','message_delete'] loop
+   perform pg_temp.expect_rejection(writer,message_action,target,'Message changed or unavailable');
+  end loop;
+  page=public.command(reader,'message_sync',jsonb_build_object('peer',writer));
+  if jsonb_array_length(page) is distinct from 50 or page->0->>'revision' is distinct from '76'
+    or page->-1->>'revision' is distinct from '125'
+    or exists(select from jsonb_array_elements(page) p where p->>'sync_revision' is distinct from '126')
+  then raise exception 'Initial sync lost the high-water mark for an off-page edit'; end if;
+  page=public.command(reader,'message_sync',jsonb_build_object('peer',writer,'after_revision',0));
+  if jsonb_array_length(page) is distinct from 50 or page->0->>'revision' is distinct from '2'
+    or page->-1->>'revision' is distinct from '51'
+  then raise exception 'Sync did not start at the oldest outstanding change'; end if;
+  page=public.command(reader,'message_sync',jsonb_build_object('peer',writer,'after_revision',page->-1->'revision'));
+  if jsonb_array_length(page) is distinct from 50 or page->0->>'revision' is distinct from '52'
+    or page->-1->>'revision' is distinct from '101'
+  then raise exception 'Sync skipped or repeated changes'; end if;
+
+  saved=public.command(reader,'send',quote);
+  if saved->'reply' is distinct from jsonb_build_object('id',original,'sender',writer,'body',repeat('ক',160),'revision',126,'deleted_at',null)
+    or saved->>'reply_to' is distinct from original::text or saved->>'revision' is distinct from '127'
+  then raise exception 'Incorrect or excessive reply preview'; end if;
+  if public.command(writer,'message_sync',jsonb_build_object('peer',reader,'after_revision',125))
+     is distinct from jsonb_build_array(edited,saved)
+  then raise exception 'Peer sync missed an old edit or the reply'; end if;
+  edited=public.command(writer,'message_edit',target||jsonb_build_object('body','Corrected','revision',126));
+  page=public.command(reader,'messages',jsonb_build_object('peer',writer));
+  if page->-1->'reply'->>'body' is distinct from 'Corrected'
+    or page->-1->'reply'->>'revision' is distinct from '128'
+  then raise exception 'History retained the original quote after edit'; end if;
+  if public.command(reader,'snapshot')->'unread'->>writer::text is distinct from '63'
+  then raise exception 'Edit changed unread count'; end if;
+  removed=public.command(writer,'message_delete',target||jsonb_build_object('revision',128));
+  if removed->>'deleted_at' is null or removed->>'body' is distinct from 'Message deleted'
+    or removed->>'revision' is distinct from '129'
+    or (select body from public.messages where id=original) is distinct from 'Message deleted'
+    or public.command(reader,'snapshot')->'unread'->>writer::text is distinct from '62'
+    or public.command(reader,'message_sync',jsonb_build_object('peer',writer,'after_revision',127)) is distinct from jsonb_build_array(removed)
+  then raise exception 'Delete failed to remove text, clear unread or sync'; end if;
+  perform pg_temp.expect_rejection(writer,'message_edit',target||jsonb_build_object('revision',129),'Message changed or unavailable');
+  perform pg_temp.expect_rejection(reader,'send',quote||jsonb_build_object('id',extensions.gen_random_uuid()),'Reply unavailable');
+  page=public.command(reader,'messages',jsonb_build_object('peer',writer));
+  if page->-1->'reply'->>'body' is distinct from 'Message deleted' or page->-1->'reply'->>'deleted_at' is null
+    or public.send_message(reader,quote) is distinct from jsonb_build_object('inserted',false,'message',page->-1)
+    or public.send_message(writer,target) is distinct from jsonb_build_object('inserted',false,'message',removed)
+    or public.command(reader,'message_sync',jsonb_build_object('peer',writer,'after_revision',129)) is distinct from '[]'::jsonb
+  then raise exception 'Retry retained deleted content, repeated delivery or resurrected a message'; end if;
+  delete from public.friendships where requester=writer;
+ end;
  delete from public.messages where sender in(writer,reader,outsider);
 end $$;
 
@@ -150,14 +239,14 @@ declare
  writer uuid='00000000-0000-0000-0000-000000000004'; reader uuid='00000000-0000-0000-0000-000000000005'; outsider uuid='00000000-0000-0000-0000-000000000006';
  saved_read jsonb; invalid_body jsonb; unseen jsonb; base_time timestamptz='2026-01-02T00:00:00Z';
 begin
- insert into public.messages(id,sender,recipient,body,created_at) values
-  ('30000000-0000-0000-0000-000000000001',writer,reader,'First',base_time),
-  ('30000000-0000-0000-0000-000000000002',writer,reader,'Second',base_time),
-  ('30000000-0000-0000-0000-000000000003',reader,writer,'Outgoing',base_time),
-  ('30000000-0000-0000-0000-000000000004',writer,reader,'Fourth',base_time),
-  ('30000000-0000-0000-0000-000000000005',writer,reader,'Later',base_time+interval '1 second'),
-  ('30000000-0000-0000-0000-000000000008',outsider,reader,'Another peer',base_time),
-  ('30000000-0000-0000-0000-000000000009',writer,outsider,'Another recipient',base_time);
+ insert into public.messages(id,sender,recipient,body,created_at,revision) values
+  ('30000000-0000-0000-0000-000000000001',writer,reader,'First',base_time,1),
+  ('30000000-0000-0000-0000-000000000002',writer,reader,'Second',base_time,2),
+  ('30000000-0000-0000-0000-000000000003',reader,writer,'Outgoing',base_time,3),
+  ('30000000-0000-0000-0000-000000000004',writer,reader,'Fourth',base_time,4),
+  ('30000000-0000-0000-0000-000000000005',writer,reader,'Later',base_time+interval '1 second',5),
+  ('30000000-0000-0000-0000-000000000008',outsider,reader,'Another peer',base_time,1),
+  ('30000000-0000-0000-0000-000000000009',writer,outsider,'Another recipient',base_time,1);
  if (public.command(reader,'snapshot')->'unread'->>writer::text)::int is distinct from 4 then raise exception 'Initial unread count incorrect'; end if;
  perform public.command(reader,'read',jsonb_build_object('peer',writer,'message_id','30000000-0000-0000-0000-000000000001'));
  if (public.command(reader,'snapshot')->'unread'->>writer::text)::int is distinct from 3 then raise exception 'Timestamp-only receipt consumed tied messages'; end if;
@@ -166,10 +255,10 @@ begin
  if (public.command(reader,'snapshot')->'unread'->>writer::text)::int is distinct from 1 then raise exception 'Delayed receipt moved watermark backwards'; end if;
  -- Simulate the fetch/ack race: a message arrives after fetch, before read.
  unseen=public.command(reader,'messages',jsonb_build_object('peer',writer));
- insert into public.messages(id,sender,recipient,body,created_at) values('30000000-0000-0000-0000-000000000006',writer,reader,'Arrived after fetch',base_time+interval '2 seconds');
+ insert into public.messages(id,sender,recipient,body,created_at,revision) values('30000000-0000-0000-0000-000000000006',writer,reader,'Arrived after fetch',base_time+interval '2 seconds',6);
  perform public.command(reader,'read',jsonb_build_object('peer',writer,'message_id',unseen->-1->>'id'));
  if (public.command(reader,'snapshot')->'unread'->>writer::text)::int is distinct from 1 then raise exception 'Receipt marked unseen arrival as read'; end if;
- insert into public.messages(id,sender,recipient,body,created_at) values('30000000-0000-0000-0000-000000000007',writer,reader,'Arrived at same timestamp',base_time+interval '2 seconds');
+ insert into public.messages(id,sender,recipient,body,created_at,revision) values('30000000-0000-0000-0000-000000000007',writer,reader,'Arrived at same timestamp',base_time+interval '2 seconds',7);
  perform public.command(reader,'read',jsonb_build_object('peer',writer,'message_id','30000000-0000-0000-0000-000000000006'));
  if (public.command(reader,'snapshot')->'unread'->>writer::text)::int is distinct from 1 then raise exception 'Receipt consumed unseen tied arrival'; end if;
  select to_jsonb(r) into saved_read from public.reads r where user_id=reader and peer_id=writer;
@@ -192,7 +281,7 @@ begin
  if public.command(reader,'snapshot')->'unread' ? writer::text then raise exception 'Legacy read did not consume existing messages'; end if;
  if not exists(select 1 from public.reads where user_id=reader and peer_id=writer and read_at=now() and read_id='ffffffff-ffff-ffff-ffff-ffffffffffff') then raise exception 'Legacy read lost timestamp sentinel'; end if;
  -- Even a legacy receipt arriving later cannot regress a newer exact watermark.
- insert into public.messages(id,sender,recipient,body,created_at) values('30000000-0000-0000-0000-000000000010',writer,reader,'Future timestamp',now()+interval '1 day');
+ insert into public.messages(id,sender,recipient,body,created_at,revision) values('30000000-0000-0000-0000-000000000010',writer,reader,'Future timestamp',now()+interval '1 day',8);
  perform public.command(reader,'read',jsonb_build_object('peer',writer,'message_id','30000000-0000-0000-0000-000000000010'));
  perform public.command(reader,'read',jsonb_build_object('peer',writer));
  if public.command(reader,'snapshot')->'unread' ? writer::text then raise exception 'Legacy receipt regressed newer watermark'; end if;
