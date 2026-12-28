@@ -14,7 +14,7 @@ internal fun captureDisplay(name: String) {
     val errorDialog = By.res("android", "aerr_close")
     val permissions = By.pkg("com.android.permissioncontroller")
     val launcherTimeout = By.textStartsWith("Pixel Launcher isn")
-    val systemTimeout = By.textStartsWith("System UI isn")
+    val systemTimeout = By.text(java.util.regex.Pattern.compile("(System UI|Process system) isn['’]t responding.*"))
     fun covered() = device.hasObject(waitButton) || device.hasObject(errorDialog) ||
         device.hasObject(permissions) || device.hasObject(launcherTimeout) || device.hasObject(systemTimeout)
     for (attempt in 1..3) {
@@ -22,6 +22,7 @@ internal fun captureDisplay(name: String) {
             when {
                 device.hasObject(launcherTimeout) -> device.findObject(errorDialog)?.click()
                 device.hasObject(systemTimeout) -> device.findObject(waitButton)?.click()
+                else -> break
             }
             device.wait(Until.gone(waitButton), 5_000)
             device.waitForIdle(1_000)

@@ -6,6 +6,12 @@ adb shell wm dismiss-keyguard
 adb shell input keyevent 82
 adb shell svc power stayon true
 adb shell settings put secure show_ime_with_hard_keyboard 1
+if [[ "${ANDROID_TEST_API:-}" == 34 ]]; then
+  # Fresh Android 14 images can report boot complete while the launcher and
+  # system_server are still handling boot broadcasts. Let them settle before
+  # Gradle and the instrumentation runner compete for the same hosted CPUs.
+  timeout 90s adb shell am wait-for-broadcast-idle || echo "Continuing after boot wait"
+fi
 if [[ "${ANDROID_TEST_API:-}" == 35 ]]; then
   # The Pixel 2 has a 1080 px display. Exercise a 360 dp wide phone on API 35.
   adb shell wm density 480 || exit 1
