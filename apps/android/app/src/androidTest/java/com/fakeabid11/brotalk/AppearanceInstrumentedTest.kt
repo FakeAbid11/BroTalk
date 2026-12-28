@@ -2,7 +2,11 @@ package com.fakeabid11.brotalk
 
 import android.content.Context
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Surface
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -30,6 +34,24 @@ class AppearanceInstrumentedTest {
             }
             assertTrue(ColorUtils.calculateContrast(palette.OnAccent.toArgb(), palette.Accent.toArgb()) >= 4.5)
         }
+    }
+
+    @Test fun gameOverlayUsesOnlyCallDetailsAndFollowsMuteState() {
+        val muted = mutableStateOf(true)
+        compose.setContent {
+            BroTalkTheme {
+                Box(Modifier.size(200.dp, 100.dp)) {
+                    GameOverlayContent("Bob", if (muted.value) MicrophoneState.Muted else MicrophoneState.Live,
+                        CallQuality(43, 0.0).label, !muted.value)
+                }
+            }
+        }
+        compose.onNodeWithText("Bob").assertIsDisplayed()
+        compose.onNodeWithText("Good · 43 ms").assertIsDisplayed()
+        compose.onNodeWithText("Muted").assertIsDisplayed()
+        captureDisplay("game-overlay")
+        compose.runOnIdle { muted.value = false }
+        compose.onNodeWithText("Mic on · Sharing").assertIsDisplayed()
     }
 
     @Test fun updatePromptCanBeDeferredInEitherTheme() {

@@ -9,6 +9,7 @@ import androidx.compose.material3.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.runtime.*
@@ -19,6 +20,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -86,14 +88,21 @@ internal fun ChatMessage(
     previous: JSONObject?, message: JSONObject, name: String,
     account: String, friend: String, quote: Quote?,
     onReply: () -> Unit, onChange: (MessageChange) -> Unit,
+    reacting: Boolean, onReact: (String) -> Unit, onCopy: (String) -> Unit,
 ) {
     val deleted = message.isDeleted
     val body = if (deleted) "Message deleted" else message.getString("body")
     val own = message.text("sender") == account
+    val keyboard = LocalSoftwareKeyboardController.current
+    val reactions = remember(message, account) { message.reactionSummary(account) }
     var menu by remember(message.text("id"), message.optLong("revision")) { mutableStateOf(false) }
+    fun showMenu() {
+        keyboard?.hide()
+        menu = true
+    }
     val actions = if (deleted) Modifier else Modifier.combinedClickable(
         onClickLabel = "Message actions", onLongClickLabel = "Message actions",
-        onLongClick = { menu = true }, onClick = { menu = true },
+        onLongClick = { showMenu() }, onClick = { showMenu() },
     )
     fun change(delete: Boolean) {
         menu = false
@@ -151,11 +160,24 @@ internal fun ChatMessage(
                 if (!deleted && !message.isNull("edited_at")) {
                     Text("Edited", style = MaterialTheme.typography.labelSmall, color = BroTalkColors.Muted)
                 }
+                if (!deleted) {
+                    MessageLink(body)
+                    if (reactions.isNotEmpty()) ReactionChips(reactions, !reacting, onReact)
+                }
                 if (menu && !deleted) {
                     DropdownMenu(expanded = true, onDismissRequest = { menu = false }) {
+                        ReactionPicker(reactions, !reacting) { emoji ->
+                            menu = false
+                            onReact(emoji)
+                        }
+                        HorizontalDivider(color = BroTalkColors.Border)
                         DropdownMenuItem(
                             text = { Text("Reply") }, leadingIcon = { Icon(Icons.AutoMirrored.Filled.Reply, null) },
                             onClick = { menu = false; onReply() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Copy message") }, leadingIcon = { Icon(Icons.Default.ContentCopy, null) },
+                            onClick = { menu = false; onCopy(body) },
                         )
                         if (own) {
                             DropdownMenuItem(

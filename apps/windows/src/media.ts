@@ -1,4 +1,5 @@
 import type { Call, Signal } from "../../../packages/contracts";
+import { callQuality } from "./call-quality";
 import { bindSessionApi, isSessionError } from "./api";
 import { MicrophoneController, type MicrophoneInput, type MicrophoneState } from "./microphone";
 import {
@@ -126,6 +127,15 @@ export class CallMedia {
   }
   private fallbackRequested() {
     return this.call.transport === "livekit";
+  }
+  async connectionQuality() {
+    const room = this.room;
+    const transport = room ? room.engine?.pcManager?.publisher : this.pc;
+    if (this.stopped || !transport || !this.status.startsWith("Connected")) return;
+    const report = await transport.getStats();
+    if (this.stopped || !this.status.startsWith("Connected") ||
+        transport !== (this.room ? this.room.engine?.pcManager?.publisher : this.pc)) return;
+    return callQuality(report, !!room);
   }
   async start() {
     try {

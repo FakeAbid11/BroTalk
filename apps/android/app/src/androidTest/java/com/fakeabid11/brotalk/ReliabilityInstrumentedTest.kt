@@ -182,6 +182,90 @@ class ReliabilityInstrumentedTest {
         compose.onNodeWithContentDescription("Voice call").assertIsDisplayed()
     }
 
+    @Test fun copyMessageAndToggleReactionsOnLocalPreview() {
+        val text = "Trip notes https://example.org/photos/Weekend-trip"
+        val initial = obj(
+            "id" to "photo", "sender" to "friend", "body" to text, "revision" to 1, "sync_revision" to 1,
+            "created_at" to "2026-12-27T18:10:00Z",
+        )
+        var mine = ""
+        val updates = CopyOnWriteArrayList<String>()
+        handler = { action, body ->
+            when (action) {
+                "snapshot" -> snapshot()
+                "message_sync" -> if (body.has("after_revision")) JSONArray() else JSONArray().put(initial)
+                "message_react" -> {
+                    assertEquals("friend", body.text("peer"))
+                    assertEquals("photo", body.text("id"))
+                    val emoji = body.getString("emoji")
+                    updates += emoji
+                    mine = if (mine == emoji) "" else emoji
+                    val reactions = JSONArray().put(obj("user_id" to "friend", "emoji" to "❤️"))
+                    if (mine.isNotEmpty()) reactions.put(obj("user_id" to "actor", "emoji" to mine))
+                    JSONObject(initial.toString()).put("revision", 1 + updates.size).put("reactions", reactions)
+                }
+                else -> JSONObject()
+            }
+        }
+        launch(peer = true)
+        compose.waitUntil(8_000) { compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("https://example.org", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithText("photos / Weekend trip", useUnmergedTree = true).assertIsDisplayed()
+        // Tap the text itself. The middle of the merged row can be the external link.
+        val messageBody = compose.onNodeWithText(text, useUnmergedTree = true)
+        messageBody.performTouchInput { click() }
+        compose.onNodeWithContentDescription("React with ❤️").assertIsDisplayed()
+        capture("reaction-picker")
+        compose.onNodeWithContentDescription("React with ❤️").performClick()
+        compose.onNodeWithContentDescription("Remove ❤️ reaction, 2 total").assertIsDisplayed()
+        capture("link-preview-and-reactions")
+        messageBody.performTouchInput { click() }
+        compose.onNodeWithContentDescription("React with 🔥").performClick()
+        compose.onNodeWithContentDescription("Remove 🔥 reaction, 1 total").performClick()
+        compose.onNodeWithContentDescription("React with ❤️, 1 total").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Remove 🔥 reaction, 1 total").assertDoesNotExist()
+        assertEquals(listOf("❤️", "🔥", "🔥"), updates.toList())
+        messageBody.performTouchInput { click() }
+        compose.onNodeWithText("Copy message").assertIsDisplayed().performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Copy message").fetchSemanticsNodes().isEmpty() }
+        val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)!!
+        compose.waitUntil(5_000) { clipboard.primaryClip?.getItemAt(0)?.text?.toString() == text }
+    }
+
+    @Test fun missedCallsLoadOnDemandAndOpenChatWithoutCalling() {
+        context.getSharedPreferences("brotalk_appearance", Context.MODE_PRIVATE).edit().putString("theme", "Onyx").commit()
+        val attempts = AtomicInteger()
+        handler = { action, _ ->
+            when (action) {
+                "snapshot" -> snapshot()
+                "message_sync" -> JSONArray()
+                "missed_calls" -> when (attempts.incrementAndGet()) {
+                    1 -> throw IllegalStateException("History unavailable")
+                    2 -> JSONArray()
+                    else -> JSONArray().put(obj(
+                        "id" to "missed", "caller" to "friend", "username" to "Bob",
+                        "kind" to "video", "created_at" to "2026-12-27T18:10:00Z",
+                    ))
+                }
+                else -> JSONObject()
+            }
+        }
+        launch()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Bob").fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(0, attempts.get())
+        compose.onNodeWithContentDescription("Missed calls").performClick()
+        compose.onNodeWithText("History unavailable").assertIsDisplayed()
+        compose.onNodeWithText("Retry").performClick()
+        compose.onNodeWithText("No missed calls").assertIsDisplayed()
+        compose.onNodeWithText("Refresh").performClick()
+        compose.onNodeWithText("Video call").assertIsDisplayed()
+        capture("onyx-missed-calls")
+        compose.onNodeWithContentDescription("Message Bob").performClick()
+        compose.onNodeWithContentDescription("Voice call").assertIsDisplayed()
+        compose.onNodeWithText("Missed calls").assertDoesNotExist()
+        assertFalse("call_start" in requests)
+    }
+
     @Test fun replyAndEditThenDeleteWithConfirmation() {
         context.getSharedPreferences("brotalk_appearance", Context.MODE_PRIVATE).edit().putString("theme", "Onyx").commit()
         val original = obj(

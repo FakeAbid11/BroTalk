@@ -262,10 +262,12 @@ internal fun CallHost(
 
     val current = engine
     val ringing = latestStatus == "ringing"
+    val quality = current?.quality
     val status = when {
         ending -> "Ending call…"
         ringing -> if (incoming) "Incoming ${call.text("kind")} call" else "Calling…"
         current?.isStopped == true -> "Call ended"
+        quality != null -> quality.label + if (current?.transport == "livekit") " · Relay" else " · Direct"
         else -> current?.status ?: "Connecting…"
     }
     val enabled = current != null && isCurrent(current)
@@ -367,6 +369,33 @@ internal fun CallHost(
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 24.dp, end = 24.dp, bottom = 28.dp)) {
                 if (sheet == CallSheet.More) {
                     Text("Call options", style = MaterialTheme.typography.headlineSmall)
+                    Text(
+                        (if (current.transport == "livekit") "Ping to relay" else "Ping to friend") +
+                            " · " + (current.quality?.label ?: "Unavailable"),
+                        color = CallSecondary, style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(top = 12.dp),
+                    )
+                    if (activity.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
+                        OutlinedButton(
+                            enabled = enabled,
+                            onClick = {
+                                if (isCurrent(current)) {
+                                    sheet = null
+                                    try {
+                                        activity.startActivity(GameOverlayActivity.intent(activity, id, name))
+                                    } catch (_: Exception) {
+                                        reportError("Couldn’t open picture-in-picture. The call is still active.")
+                                    }
+                                }
+                            },
+                            shape = MaterialTheme.shapes.small,
+                            modifier = Modifier.fillMaxWidth().padding(top = 12.dp).heightIn(min = 48.dp),
+                        ) {
+                            Icon(Icons.Default.PictureInPictureAlt, null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Game overlay")
+                        }
+                    }
                     Spacer(Modifier.height(16.dp))
                     Row(
                         Modifier.fillMaxWidth().heightIn(min = 56.dp)

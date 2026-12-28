@@ -1,6 +1,7 @@
 import {
   Fragment,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -30,6 +31,11 @@ import {
   SlidersHorizontal,
   Ellipsis,
   AudioLines,
+  Gamepad2,
+  Maximize2,
+  PhoneMissed,
+  SmilePlus,
+  Signal,
   Reply,
   Pencil,
   Trash2,
@@ -58,6 +64,9 @@ import {
   isSessionCurrent,
 } from "./api";
 import { CallMedia, type MediaState } from "./media";
+import type { CallQuality } from "./call-quality";
+import { dragOverlay, useGameOverlay } from "./game-overlay";
+import { LinkPreview } from "./link-preview";
 import { Conversations } from "./conversations";
 import { useUpdates } from "./use-updates";
 import { Appearance } from "./appearance";
@@ -180,6 +189,108 @@ function DialogError({ message }: { message: string }) {
     if (message) alert.current?.scrollIntoView({ block: "nearest" });
   }, [message]);
   return message ? <p ref={alert} role="alert" className="form-error">{message}</p> : null;
+}
+const reactions = ["👍", "❤️", "😂", "😮", "😢", "🔥"];
+
+function CopyMessage({ body, onError }: { body: string; onError: (text: string) => void }) {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), 1600);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  async function copy() {
+    const owner = sessionRevision();
+    try {
+      await navigator.clipboard.writeText(body);
+      if (isSessionCurrent(owner)) setCopied(true);
+    } catch {
+      if (isSessionCurrent(owner)) onError("Couldn’t access the clipboard. Select the message text and press Ctrl+C.");
+    }
+  }
+  return (
+    <IconButton title={copied ? "Copied" : "Copy message"} onClick={() => void copy()}>
+      {copied ? <><Check size={16} /><span role="status" className="sr-only">Message copied</span></> : <Copy size={16} />}
+    </IconButton>
+  );
+}
+
+function ReactionPicker({ mine, disabled, onReact }: {
+  mine?: string; disabled: boolean; onReact: (emoji: string) => void;
+}) {
+  const id = useId();
+  const trigger = useRef<HTMLButtonElement>(null);
+  return (
+    <>
+      <button ref={trigger} className="icon-button" title="Add reaction" aria-label="Add reaction"
+        disabled={disabled} popoverTarget={id}><SmilePlus size={16} /></button>
+      <div id={id} className="reaction-picker" popover="auto" role="group" aria-label="Reactions"
+        onToggle={(event) => {
+          const panel = event.currentTarget;
+          if (!panel.matches(":popover-open") || !trigger.current) return;
+          const anchor = trigger.current.getBoundingClientRect();
+          panel.style.top = (anchor.top > panel.offsetHeight + 10 ? anchor.top - panel.offsetHeight - 4 : anchor.bottom + 4) + "px";
+          panel.style.left = Math.max(8, Math.min(window.innerWidth - panel.offsetWidth - 8, anchor.right - panel.offsetWidth)) + "px";
+          panel.querySelector("button")?.focus({ preventScroll: true });
+        }}>
+        {reactions.map((emoji) => (
+          <button key={emoji} disabled={disabled} aria-pressed={mine === emoji}
+            aria-label={mine === emoji ? "Remove " + emoji + " reaction" : "React with " + emoji}
+            onClick={(event) => {
+              event.currentTarget.parentElement?.hidePopover();
+              trigger.current?.focus({ preventScroll: true });
+              onReact(emoji);
+            }}>{emoji}</button>
+        ))}
+      </div>
+    </>
+  );
+}
+
+type MissedCall = Pick<Call, "id" | "caller" | "kind" | "created_at"> & { username: string };
+function MissedCalls({ friends, onMessage }: { friends: Set<string>; onMessage: (id: string) => void }) {
+  const [calls, setCalls] = useState<MissedCall[]>();
+  const [error, setError] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    const request = new AbortController();
+    const owner = sessionRevision();
+    void api<MissedCall[]>("missed_calls", {}, { signal: request.signal, timeoutMs: 8000 })
+      .then((rows) => { if (!request.signal.aborted && isSessionCurrent(owner)) setCalls(rows); })
+      .catch(() => { if (!request.signal.aborted && isSessionCurrent(owner)) setError(true); });
+    return () => request.abort();
+  }, [attempt]);
+  return (
+    <>
+      {error ? <DialogError message="Couldn’t load missed calls. Check your connection." />
+        : !calls ? <p role="status">Loading missed calls…</p>
+        : !calls.length ? <p role="status">No missed calls</p>
+        : <ul className="missed-calls">
+          {calls.map((entry) => {
+            const video = entry.kind === "video";
+            const when = new Date(entry.created_at);
+            const name = entry.username || "Unknown caller";
+            return (
+              <li key={entry.id}>
+                {video ? <Video aria-hidden="true" /> : <Phone aria-hidden="true" />}
+                <div>
+                  <strong>{name}</strong>
+                  <small>{video ? "Video" : "Voice"} call · <time dateTime={entry.created_at}>
+                    {messageDay.format(when)}, {messageTime.format(when)}
+                  </time></small>
+                </div>
+                {friends.has(entry.caller) && <IconButton title={"Message " + name} onClick={() => onMessage(entry.caller)}>
+                  <MessageCircle size={18} />
+                </IconButton>}
+              </li>
+            );
+          })}
+        </ul>}
+      {(calls || error) && <button className="secondary" onClick={() => {
+        setError(false); setCalls(undefined); setAttempt((value) => value + 1);
+      }}>{error ? "Retry" : "Refresh"}</button>}
+    </>
+  );
 }
 function PasswordForm() {
   const [error, setError] = useState("");
@@ -465,6 +576,29 @@ function VideoPane({
 }
 const compactCallQuery = window.matchMedia("(max-width: 1079px), (max-height: 699px)");
 
+function QualityIndicator({ controller, status }: { controller: CallMedia; status: string }) {
+  const [sample, setSample] = useState<CallQuality>();
+  useEffect(() => {
+    let disposed = false, timer: ReturnType<typeof setTimeout>;
+    const measure = async () => {
+      const next = await controller.connectionQuality().catch(() => undefined);
+      if (disposed) return;
+      setSample(next);
+      timer = setTimeout(measure, 4000);
+    };
+    void measure();
+    return () => { disposed = true; clearTimeout(timer); };
+  }, [controller, status]);
+  const route = (sample?.relay ?? status.includes("fallback")) ? "relay server" : "other caller";
+  return (
+    <span className="ping" data-quality={sample?.rating}
+      title={"Round-trip time to the " + route + ". Quality includes reported audio packet loss."}>
+      <Signal size={14} aria-hidden="true" />
+      {sample ? sample.rating + " · " + (sample.relay ? "Relay " : "") + sample.ping + " ms" : "Ping unavailable"}
+    </span>
+  );
+}
+
 function CallView({
   call,
   me,
@@ -486,6 +620,7 @@ function CallView({
   const ended = useRef(false), heartbeat = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const request = useRef(bindSessionApi()).current;
   const owner = useRef(sessionRevision()).current;
+  const overlay = useGameOverlay(call.status === "active", onError);
   const acceptingRef = useRef(false);
   function end(action = "call_end", reason = "Call ended") {
     if (ended.current) return;
@@ -613,16 +748,25 @@ function CallView({
   const filterStatus = !suppression || suppression.status === "starting" ? "Starting…"
     : !suppression.enabled ? "Off" : suppression.status === "ai" ? "On" : "Basic";
   return (
-    <div className="call-panel">
+    <div className={overlay.enabled ? "call-panel game-overlay" : "call-panel"}>
       <div className="call-status">
+        {overlay.enabled && (
+          <strong className="overlay-peer" title={"Drag to move • " + name}
+            onMouseDown={(event) => { if (event.button === 0) dragOverlay(); }}>{name}</strong>
+        )}
         <span className={`status-dot ${media?.status.startsWith("Connected") ? "" : "pending"}`} />
-        <span className="call-connection">{media?.status || "Starting call…"}</span>
+        {(!overlay.enabled || !media?.status.startsWith("Connected")) &&
+          <span className="call-connection">{media?.status || "Starting call…"}</span>}
+        {media?.status.startsWith("Connected") && controller.current &&
+          <QualityIndicator key={media.status} controller={controller.current} status={media.status} />}
         <span className="microphone-status" role="status">
           {media?.microphone.pending
             ? (media.microphone.desiredMuted ? "Muting…" : "Unmuting…")
             : media?.muted ? "Muted" : media?.microphone.available ? "Microphone on" : "Starting microphone…"}
         </span>
-        <span className="call-peer">{name}</span>
+        {!overlay.enabled && <span className="call-peer">{name}</span>}
+        {isTauri() && !overlay.enabled &&
+          <IconButton title="Game overlay" onClick={() => overlay.setEnabled(true)}><Gamepad2 size={17} /></IconButton>}
       </div>
       <div
         className={`video-stage ${media?.receivingScreen ? "has-screen" : ""}`}
@@ -703,6 +847,9 @@ function CallView({
         <span className="sharing-help">Quality and frame rate apply to your next share. Audio depends on the source you choose.</span>
       </div>
       <div className="call-buttons">
+        {overlay.enabled && (
+          <IconButton title="Restore BroTalk" onClick={() => overlay.setEnabled(false)}><Maximize2 size={18} /></IconButton>
+        )}
         <button
           type="button"
           className="noise-suppression-toggle"
@@ -743,7 +890,7 @@ function CallView({
         >
           <MonitorUp />
         </IconButton>
-        {compact && (
+        {compact && !overlay.enabled && (
           <button className="icon-button options-trigger" title="Call options" aria-label="Call options" popoverTarget="call-options">
             <SlidersHorizontal />
           </button>
@@ -758,8 +905,13 @@ function CallView({
       </div>
       {suppression?.error && <p className="call-error" role="status">{suppression.error}</p>}
       {media?.microphone.error && <p className="call-error" role="alert">{media.microphone.error}</p>}
-      {media?.sharing && (
+      {media?.sharing && !overlay.enabled && (
         <p className="sharing-label">Your screen is being shared</p>
+      )}
+      {overlay.enabled && (
+        <div className="overlay-hint" onMouseDown={(event) => { if (event.button === 0) dragOverlay(); }}>
+          {media?.microphone.error ? "Microphone error" : media?.sharing ? "Sharing screen" : media?.camera ? "Camera on" : "BroTalk"} · Drag to move · Esc to restore
+        </div>
       )}
     </div>
   );
@@ -772,6 +924,7 @@ export default function App() {
     [messages, setMessages] = useState<Message[]>([]),
     [replyId, setReplyId] = useState<string>(),
     [messageAction, setMessageAction] = useState<MessageAction>(),
+    [reacting, setReacting] = useState<Set<string>>(new Set()),
     [text, setText] = useState(""),
     [error, setError] = useState(""),
     [modal, updateModal] = useState(""),
@@ -840,6 +993,7 @@ export default function App() {
     selectionRevision.current++;
     fetching.current = null;
     conversations.current.clear();
+    setReacting(new Set());
     ownedCalls.current.reset();
     acceptingCalls.current.clear();
     endedCalls.current.clear();
@@ -895,11 +1049,12 @@ export default function App() {
     } finally { if (fetching.current === owner) fetching.current = null; }
   }
   async function notify(title: string, body: string, owner = sessionRevision()) {
-    if (!isTauri() || (document.hasFocus() && document.visibilityState === "visible")) return;
+    const viewingChat = () => document.hasFocus() && document.visibilityState === "visible" &&
+      !document.querySelector(".game-overlay");
+    if (!isTauri() || viewingChat()) return;
     try {
       const n = await import("@tauri-apps/plugin-notification");
-      if (await n.isPermissionGranted() && isSessionCurrent(owner) &&
-        (!document.hasFocus() || document.visibilityState !== "visible")) n.sendNotification({ title, body });
+      if (await n.isPermissionGranted() && isSessionCurrent(owner) && !viewingChat()) n.sendNotification({ title, body });
     } catch {}
   }
   useEffect(() => {
@@ -937,7 +1092,8 @@ export default function App() {
         if (payload.table === "messages") {
           const message = payload.new as Message;
           if (payload.eventType === "INSERT" && message.recipient === currentSession()?.user.id &&
-            (message.sender !== selectedRef.current || !document.hasFocus() || document.visibilityState !== "visible"))
+            (message.sender !== selectedRef.current || !document.hasFocus() || document.visibilityState !== "visible" ||
+              document.querySelector(".game-overlay")))
             void notify("New message", "A friend sent you a message.", owner);
           catchUp.current();
         }
@@ -1000,7 +1156,11 @@ export default function App() {
   useLayoutEffect(() => {
     const container = list.current;
     if (!container) return;
-    const follow = () => { if (followBottom.current) container.scrollTop = container.scrollHeight; };
+    const follow = () => {
+      if (!container.clientHeight) return;
+      if (followBottom.current) container.scrollTop = container.scrollHeight;
+      readVisible.current();
+    };
     // Follow call transitions before a layout-induced scroll event can clear the user's intent.
     follow();
     // Call panels and their status rows change the available conversation height.
@@ -1134,6 +1294,28 @@ export default function App() {
     setMessageAction({ kind, id: message.id, revision: message.revision });
     setModal("message");
   }
+  async function react(id: string, emoji: string) {
+    if (!me || !selected || reacting.has(id)) return;
+    const owner = sessionRevision();
+    setReacting((items) => new Set(items).add(id));
+    try {
+      const saved = await api<Message>("message_react", { id, peer: selected, emoji });
+      if (!isSessionCurrent(owner)) return;
+      conversations.current.merge(me.id, selected, [saved]);
+      display(me.id, selected);
+    } catch (failure) {
+      if (isSessionCurrent(owner) && selectedRef.current === selected) {
+        setError(failure instanceof Error ? failure.message : "Couldn’t update your reaction.");
+        catchUp.current();
+      }
+    } finally {
+      if (isSessionCurrent(owner)) setReacting((items) => {
+        const remaining = new Set(items);
+        remaining.delete(id);
+        return remaining;
+      });
+    }
+  }
   async function saveMessage(body: string) {
     if (!me || !selected || !messageAction) return;
     const owner = sessionRevision(), generation = dialogRevision.current;
@@ -1253,6 +1435,9 @@ export default function App() {
         <div className="rail-logo" title="BroTalk">
           <BrandMark size={44} />
         </div>
+        <button title="Missed calls" aria-label="Missed calls" disabled={!me} onClick={() => setModal("missed")}>
+          <PhoneMissed />
+        </button>
         {peer && (
           <button title="Add friend" onClick={() => setModal("add")}>
             <UserPlus />
@@ -1450,7 +1635,7 @@ export default function App() {
         {peer ? (
           <>
             <div className="message-list" ref={list} onScroll={() => {
-              if (list.current) followBottom.current = list.current.scrollHeight - list.current.scrollTop - list.current.clientHeight < 80;
+              if (list.current?.clientHeight) followBottom.current = list.current.scrollHeight - list.current.scrollTop - list.current.clientHeight < 80;
               readVisible.current();
             }}>
               {more && messages.length > 0 && (
@@ -1473,6 +1658,7 @@ export default function App() {
               {messages.map((m, i) => {
                 const name = m.sender === me?.id ? me.username : peer.username;
                 const { grouped, time, day } = messageHeading(messages[i - 1], m);
+                const mine = m.reactions?.find((item) => item.user_id === me?.id)?.emoji;
                 return (
                   <Fragment key={m.id}>
                     {day && <div className="message-day">{day}</div>}
@@ -1500,6 +1686,22 @@ export default function App() {
                           {m.deleted_at ? <em className="muted">Message deleted</em> : m.body}
                           {!m.deleted_at && m.edited_at && <small className="edited"> edited</small>}
                         </p>
+                        {!m.deleted_at && <LinkPreview body={m.body} onError={setError} />}
+                        {!m.deleted_at && !!m.reactions?.length && (
+                          <div className="reaction-list">
+                            {reactions.map((emoji) => {
+                              const count = m.reactions?.filter((item) => item.emoji === emoji).length;
+                              if (!count) return null;
+                              const action = mine === emoji ? "Remove " + emoji + " reaction" : "React with " + emoji;
+                              return (
+                                <button key={emoji} aria-pressed={mine === emoji} aria-label={action + ", " + count + " total"}
+                                  title={action} disabled={reacting.has(m.id)} onClick={() => void react(m.id, emoji)}>
+                                  <span>{emoji}</span> {count}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
                         {m.pending && <span className="muted" role="status">Sending…</span>}
                         {m.failed && (
                           <button className="retry" onClick={() => void deliver(m)}>
@@ -1509,7 +1711,9 @@ export default function App() {
                       </div>
                       {!m.pending && !m.failed && !m.deleted_at && !!m.revision && (
                         <div className="message-actions" role="group" aria-label="Message actions">
+                          <ReactionPicker mine={mine} disabled={reacting.has(m.id)} onReact={(emoji) => void react(m.id, emoji)} />
                           <IconButton title="Reply" onClick={() => reply(m.id)}><Reply size={16} /></IconButton>
+                          <CopyMessage body={m.body} onError={setError} />
                           {m.sender === me?.id && (
                             <>
                               <IconButton title="Edit message" onClick={() => beginAction("edit", m)}><Pencil size={15} /></IconButton>
@@ -1662,6 +1866,12 @@ export default function App() {
           </div>
         )}
       </main>
+      {modal === "missed" && (
+        <Modal title="Missed calls" onClose={() => setModal("")}>
+          <MissedCalls friends={new Set(accepted.map((f) => f.requester === me?.id ? f.recipient : f.requester))}
+            onMessage={(caller) => { setModal(""); setSelected(caller); }} />
+        </Modal>
+      )}
       {modal === "message" && messageAction && (
         <MessageDialog action={messageAction} message={messages.find((m) => m.id === messageAction.id)}
           onClose={() => setModal("")} onSave={saveMessage} />

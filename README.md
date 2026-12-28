@@ -24,6 +24,12 @@ The owner opens **Owner setup**, enters `FakeAbid`, chooses a password, and supp
 
 Add friends by username and accept their requests to exchange messages or start calls. Open a message menu on Windows or press and hold a message on Android to reply, edit your own text or delete your own message for both people. Quotes reflect edits and deletions after sync. Screen sharing asks for system permission each time it starts. Quality settings apply to the next sharing session and depend on the source device and connection.
 
+In a chat, hover or focus a message on Windows, or tap its text on Android, to copy it or react. Pick a different emoji to switch your reaction, or select yours again to remove it. The first eligible HTTP or HTTPS link gets a local card showing the destination and readable text from its path. The site is only contacted when you open it.
+
+**Missed calls** shows up to 50 recent unanswered incoming calls from current friends. Select the message icon to open a chat. Calls you answered or declined are excluded.
+
+During a call, the quality rating uses measured round-trip time and reported audio loss. Direct ping is to your friend. Relay ping is to the media server. Choose **Game overlay** in the Windows call bar for a small always-on-top window. Drag the name to move it and press Escape to restore BroTalk. On supported Android devices use **More → Game overlay** for system picture-in-picture. Expand it to return to the call. Closing the Android overlay leaves the call running.
+
 See [operations](docs/operations.md) for account recovery, signing backups, and free quotas, [call audio](docs/call-audio.md) for microphone noise suppression settings, and [verification](docs/verification.md) for automated results and remaining device checks.
 
 ## Development

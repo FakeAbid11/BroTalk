@@ -1,5 +1,13 @@
 # Verification record
 
+## v0.1.13
+
+Check the hosted screenshots for the message picker, reaction chips, link cards, missed calls and compact overlay. The browser fixture simulates native window commands. The Android fixture checks the content inside a picture-in-picture-sized frame.
+
+On two physical devices, exchange reactions and change a message with a reaction. Confirm removal, copying and reconnect sync. Open a link and check the destination. Let a call ring out, then try hanging up before an answer, declining and answering. Only the first two should appear as missed.
+
+During a direct and a relayed call, compare the displayed ping with the active WebRTC route. Check a mute and a network change. On Windows, move the overlay over a borderless game and restore the window with Escape, then repeat and hang up. On Android, open the overlay, switch to a game, expand and dismiss it, then confirm an ended call removes the overlay. Check picture-in-picture permission denial and a phone without that feature.
+
 ## v0.1.12
 
 Review the Dark and Onyx screenshots from **Verify and build** at all three desktop window sizes and on Android 14 and 15. Check the password error beside its field, the landscape retry preview with a new draft, the screen sharing status icons and the focus outlines. Confirm that switching themes applies immediately and survives a restart on each device.

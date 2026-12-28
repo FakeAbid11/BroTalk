@@ -234,6 +234,78 @@ begin
  delete from public.messages where sender in(writer,reader,outsider);
 end $$;
 
+-- Reactions share the normal message revision stream. Missed history contains
+-- only incoming unanswered calls from current friends, even across reconnects.
+do $$
+declare
+ writer uuid='00000000-0000-0000-0000-000000000004';
+ reader uuid='00000000-0000-0000-0000-000000000005';
+ outsider uuid='00000000-0000-0000-0000-000000000006';
+ original uuid=extensions.gen_random_uuid();
+ input jsonb=jsonb_build_object('id',original,'peer',writer,'emoji','❤️','user_id',writer);
+ msg jsonb; page jsonb; first_call jsonb; next_call jsonb;
+begin
+ insert into public.friendships(requester,recipient,status) values(writer,reader,'accepted'),(writer,outsider,'accepted');
+ msg=public.command(writer,'send',jsonb_build_object('id',original,'peer',reader,'body','Hi'));
+ if msg->'reactions' is distinct from '[]'::jsonb then raise exception 'Unexpected reaction on send'; end if;
+ perform pg_temp.expect_rejection(outsider,'message_react',input,'Message changed or unavailable');
+ perform pg_temp.expect_rejection(reader,'message_react',input-'emoji','Unsupported reaction');
+ perform pg_temp.expect_rejection(reader,'message_react',input||jsonb_build_object('emoji','other'),'Unsupported reaction');
+ msg=public.command(reader,'message_react',input);
+ if msg->'reactions' is distinct from jsonb_build_array(jsonb_build_object('user_id',reader,'emoji','❤️'))
+    or msg->>'revision' is distinct from '2' or msg->>'edited_at' is not null
+    or public.command(writer,'message_sync',jsonb_build_object('peer',reader,'after_revision',1))
+       is distinct from jsonb_build_array(msg)
+ then raise exception 'Reaction attribution or sync failed'; end if;
+ perform public.command(writer,'message_react',input||jsonb_build_object('peer',reader));
+ msg=public.command(reader,'message_react',input||jsonb_build_object('emoji','🔥'));
+ if msg->'reactions' is distinct from jsonb_build_array(
+     jsonb_build_object('user_id',writer,'emoji','❤️'),jsonb_build_object('user_id',reader,'emoji','🔥'))
+ then raise exception 'Changing a reaction lost the other participant'; end if;
+ msg=public.command(reader,'message_react',input||jsonb_build_object('emoji','🔥'));
+ if msg->'reactions' is distinct from jsonb_build_array(jsonb_build_object('user_id',writer,'emoji','❤️'))
+    or public.command(reader,'snapshot')->'unread'->>writer::text is distinct from '1'
+ then raise exception 'Reaction toggle or unread count failed'; end if;
+ msg=public.command(writer,'message_edit',jsonb_build_object('peer',reader,'id',original,'revision',5,'body','Edited'));
+ if msg->'reactions' is distinct from jsonb_build_array(jsonb_build_object('user_id',writer,'emoji','❤️'))
+    or public.command(reader,'messages',jsonb_build_object('peer',writer)) is distinct from jsonb_build_array(msg)
+ then raise exception 'Edit or history lost a reaction'; end if;
+ msg=public.command(writer,'message_delete',jsonb_build_object('peer',reader,'id',original,'revision',6));
+ if msg->'reactions' is distinct from '[]'::jsonb then raise exception 'Deleted message retained reactions'; end if;
+ perform pg_temp.expect_rejection(reader,'message_react',input,'Message changed or unavailable');
+
+ first_call=public.command(writer,'call_start',jsonb_build_object('peer',reader,'kind','voice'));
+ if public.command(reader,'missed_calls') is distinct from '[]'::jsonb then raise exception 'Live call in missed history'; end if;
+ update public.calls set created_at=now()-interval '1 minute' where id=(first_call->>'id')::uuid;
+ page=public.command(reader,'missed_calls');
+ if jsonb_array_length(page) is distinct from 1 or page->0->>'id' is distinct from first_call->>'id'
+    or (select status from public.calls where id=(first_call->>'id')::uuid) is distinct from 'missed'
+ then raise exception 'Missing expired call before snapshot'; end if;
+ next_call=public.command(writer,'call_start',jsonb_build_object('peer',reader,'kind','voice'));
+ perform public.command(reader,'call_decline',next_call);
+ next_call=public.command(writer,'call_start',jsonb_build_object('peer',reader,'kind','voice'));
+ perform public.command(reader,'call_end',next_call);
+ next_call=public.command(writer,'call_start',jsonb_build_object('peer',reader,'kind','voice'));
+ perform public.command(reader,'call_accept',next_call);
+ perform public.command(writer,'call_end',next_call);
+ next_call=public.command(writer,'call_start',jsonb_build_object('peer',reader,'kind','video'));
+ perform public.command(writer,'call_end',next_call);
+ perform public.command(writer,'call_end',next_call);
+ if public.command(reader,'missed_calls') is distinct from
+    jsonb_build_array(jsonb_build_object('id',next_call->'id','caller',writer,'username','Writer',
+                                       'kind','video','created_at',next_call->'created_at')) || page
+    or public.command(writer,'missed_calls') is distinct from '[]'::jsonb
+    or public.command(outsider,'missed_calls',jsonb_build_object('peer',reader)) is distinct from '[]'::jsonb
+ then raise exception 'Missed call order, outcome or participant isolation failed'; end if;
+ perform public.command(reader,'block',jsonb_build_object('peer',writer));
+ if public.command(reader,'missed_calls') is distinct from '[]'::jsonb then raise exception 'Blocked caller in history'; end if;
+ perform pg_temp.expect_rejection(reader,'message_react',input,'Add this person as a friend before messaging');
+ perform public.command(reader,'unblock',jsonb_build_object('peer',writer));
+ delete from public.friendships where requester=writer;
+ delete from public.messages where id=original;
+ delete from public.calls where caller=writer;
+end $$;
+
 do $$
 declare
  writer uuid='00000000-0000-0000-0000-000000000004'; reader uuid='00000000-0000-0000-0000-000000000005'; outsider uuid='00000000-0000-0000-0000-000000000006';

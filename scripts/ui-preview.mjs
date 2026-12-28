@@ -138,7 +138,11 @@ async function openFixture(viewport, mode = "friends", initialTheme) {
         return;
       }
       if (fixture.failures.has(action)) return fulfill({ error: fixture.failures.get(action) }, 503);
-      if (["messages", "message_sync", "send", "message_edit", "message_delete"].includes(action)) {
+      if (action === "missed_calls") return fulfill([
+        { id: "missed-1", caller: friend, username: "Nadia", kind: "voice", created_at: now.toISOString() },
+        { id: "missed-2", caller: otherFriend, username: "Rafi", kind: "video", created_at: new Date(now.getTime() - 3600000).toISOString() },
+      ]);
+      if (["messages", "message_sync", "send", "message_edit", "message_delete", "message_react"].includes(action)) {
         const rows = fixture.threads.get(body.peer) || [];
         let revision = Math.max(0, ...rows.map((row) => row.revision || 0));
         for (const row of rows) row.revision ??= ++revision;
@@ -164,6 +168,14 @@ async function openFixture(viewport, mode = "friends", initialTheme) {
           rows.push(message);
           fixture.threads.set(body.peer, rows);
           return fulfill(render(message));
+        }
+        if (action === "message_react" && existing && !existing.deleted_at) {
+          const reactions = existing.reactions ?? [];
+          const current = reactions.find((item) => item.user_id === me);
+          existing.reactions = reactions.filter((item) => item.user_id !== me);
+          if (current?.emoji !== body.emoji) existing.reactions.push({ user_id: me, emoji: body.emoji });
+          existing.revision = ++revision;
+          return fulfill(render(existing));
         }
         if (!existing || existing.sender !== me || existing.deleted_at || existing.revision !== body.revision)
           return fulfill({ error: "Message changed or unavailable" }, 400);
@@ -343,6 +355,13 @@ async function openFixture(viewport, mode = "friends", initialTheme) {
         return transceiver;
       }
       getTransceivers() { return this.transceivers; }
+      async getStats() {
+        return new Map([
+          ["transport", { type: "transport", selectedCandidatePairId: "selected" }],
+          ["selected", { type: "candidate-pair", currentRoundTripTime: .042 }],
+          ["other", { type: "candidate-pair", state: "succeeded", nominated: true, currentRoundTripTime: 1 }],
+        ]);
+      }
       async createOffer() { return { type: "offer", sdp: "fixture-only" }; }
       async setLocalDescription() {
         this.signalingState = "have-local-offer";
@@ -601,7 +620,29 @@ try {
         await button.focus();
         await page.keyboard.press("Enter");
       };
-      assert.equal(await received.getByRole("button").count(), 1, "Incoming messages only offer Reply");
+      assert.equal(await received.getByRole("button", { name: /Edit message|Delete message/ }).count(), 0,
+        "Incoming messages cannot be edited or deleted");
+      await page.evaluate(() => {
+        Object.defineProperty(navigator, "clipboard", { value: {
+          async writeText(text) { window.__copiedText = text; },
+        } });
+      });
+      await messageAction(received, "Copy message");
+      await received.getByRole("button", { name: "Copied", exact: true }).waitFor();
+      assert.equal(await page.evaluate(() => window.__copiedText), groupedMessages[3].body);
+      await messageAction(received, "Add reaction");
+      await received.getByRole("button", { name: "React with 👍", exact: true }).click();
+      await received.getByRole("button", { name: "Remove 👍 reaction, 1 total" }).waitFor();
+      await messageAction(received, "Add reaction");
+      await received.getByRole("button", { name: "React with 🔥", exact: true }).click();
+      const removeReaction = received.getByRole("button", { name: "Remove 🔥 reaction, 1 total" });
+      await removeReaction.waitFor();
+      assert.equal(await received.locator(".reaction-list button").count(), 1);
+      await capture(page, `message-reactions-${suffix}`);
+      await removeReaction.click();
+      await received.locator(".reaction-list").waitFor({ state: "hidden" });
+      assert.deepEqual(fixture.requests.filter((entry) => entry.action === "message_react").map((entry) => entry.body),
+        ["👍", "🔥", "🔥"].map((emoji) => ({ peer: friend, id: groupedMessages[3].id, emoji })));
       await messageAction(received, "Reply");
       await page.locator(".reply-context").getByText("Replying to Nadia").waitFor();
       await composer.press("Escape");
@@ -675,8 +716,34 @@ try {
       await context.close();
     }
     {
+      const { context, page, fixture } = await openFixture(viewport, "extras");
+      fixture.threads.set(friend, [
+        { ...messages[0], body: "Try https://example.org/guides/getting-started?source=chat#intro." },
+        { ...messages[1], body: "https://name:password@example.org/private" },
+        { ...messages[2], body: "file:///private.txt" },
+        { ...messages[3], body: "javascript:alert(1)" },
+      ]);
+      await page.getByRole("button", { name: "Missed calls", exact: true }).click();
+      const missed = page.getByRole("dialog", { name: "Missed calls" });
+      await missed.getByText("Nadia", { exact: true }).waitFor();
+      assert.equal(await missed.getByRole("listitem").count(), 2);
+      await capture(page, `missed-calls-${suffix}`);
+      await missed.getByRole("button", { name: "Message Nadia", exact: true }).click();
+      const preview = page.getByRole("button", { name: "Open https://example.org in browser", exact: true });
+      await preview.waitFor();
+      assert.equal(await page.locator(".link-preview").count(), 1);
+      assert.match(await preview.innerText(), /getting started/);
+      assert.doesNotMatch(await preview.innerText(), /source=chat|intro/);
+      await capture(page, `link-preview-${suffix}`);
+      await page.evaluate(() => { window.open = (url) => { window.__opened = url; }; });
+      await preview.click();
+      assert.equal(await page.evaluate(() => window.__opened), "https://example.org/guides/getting-started?source=chat#intro");
+      await context.close();
+    }
+    {
       const { context, page, fixture } = await openFixture(viewport, "call");
       await startFixtureCall(page, fixture);
+      await page.getByText("Good · 42 ms", { exact: true }).waitFor();
       await assertFollowingBottom(page, "Opening a call");
       await page.getByRole("button", { name: "Mute", exact: true }).click();
       await page.getByRole("button", { name: "Unmute", exact: true }).waitFor();
@@ -737,6 +804,45 @@ try {
         await trigger.click();
       }
       assert.equal(await microphone.inputValue(), "fixture-mic", "Failed switch keeps the confirmed input selected");
+      if (compact) await page.keyboard.press("Escape");
+      if (viewport.width === 1120) {
+        // Simulate the Tauri bridge after login to isolate window operations from the update fixture.
+        await page.evaluate(() => {
+          window.isTauri = true;
+          window.__windowCalls = [];
+          window.__TAURI_INTERNALS__ = {
+            metadata: { currentWindow: { label: "main" } },
+            async invoke(command, options) {
+              window.__windowCalls.push({ command, value: options?.value });
+              if (command === "plugin:window|is_maximized") return false;
+              if (command === "plugin:window|inner_size") return { width: innerWidth, height: innerHeight };
+              if (command === "plugin:window|outer_position") return { x: 12, y: 12 };
+              if (command.startsWith("plugin:window|set_")) return;
+              throw new Error("Unexpected fixture command");
+            },
+          };
+        });
+        await page.getByRole("button", { name: "Unmute", exact: true }).click();
+        const overlay = page.getByRole("button", { name: "Game overlay", exact: true });
+        await overlay.click();
+        const pinned = (enabled) => page.waitForFunction((value) =>
+          window.__windowCalls.filter((entry) => entry.command === "plugin:window|set_always_on_top").at(-1)?.value === value, enabled);
+        await pinned(true);
+        await page.setViewportSize({ width: 392, height: 104 });
+        await inViewport(page.getByRole("button", { name: "Restore BroTalk" }), "Restore overlay");
+        await inViewport(page.getByRole("button", { name: "End call" }), "Hang up from overlay");
+        await page.getByRole("button", { name: "Mute", exact: true }).click();
+        await page.getByRole("button", { name: "Unmute", exact: true }).waitFor();
+        await capture(page, "game-overlay");
+        await page.keyboard.press("Escape");
+        await pinned(false);
+        await page.setViewportSize(viewport);
+        await overlay.click();
+        await pinned(true);
+        await page.getByRole("button", { name: "End call", exact: true }).click();
+        await pinned(false);
+        await page.locator(".call-panel").waitFor({ state: "hidden" });
+      }
       await context.close();
     }
     {
