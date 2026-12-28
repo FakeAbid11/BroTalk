@@ -7,6 +7,7 @@ import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
@@ -54,10 +55,7 @@ class ReliabilityInstrumentedTest {
     private fun onMain(block: () -> Unit) = InstrumentationRegistry.getInstrumentation().runOnMainSync(block)
     private fun capture(name: String) {
         compose.waitForIdle()
-        val device=UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
-        val path="/sdcard/Download/brotalk-ci/$name.png"
-        val result=runCatching {device.executeShellCommand("mkdir -p /sdcard/Download/brotalk-ci && screencap -p '$path' && test -s '$path' && echo saved || echo failed")}.getOrElse {"${it.javaClass.simpleName}: ${it.message}"}
-        if(result.trim()!="saved")android.util.Log.w("BroTalkScreenshot","Could not save $name screenshot for CI: $result")
+        captureDisplay(name)
     }
     private fun call(id: String = "11111111-1111-4111-8111-111111111111", status: String = "ringing") = obj(
         "id" to id, "caller" to "actor", "callee" to "friend", "status" to status,
@@ -112,6 +110,52 @@ class ReliabilityInstrumentedTest {
     private fun launch(peer: Boolean = false) {
         scenario=ActivityScenario.launch(Intent(context, MainActivity::class.java).apply {if(peer)putExtra("peer","friend")})
         compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription(if(peer)"Voice call" else "Settings").fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    @Test fun openAnUnreadConversationFromFriends() {
+        val first = Instant.parse("2026-12-27T18:10:00Z")
+        val thread = JSONArray()
+        fun message(sender: String, seconds: Long, text: String) {
+            thread.put(obj(
+                "id" to "message-$seconds", "sender" to sender,
+                "recipient" to if (sender == "friend") "actor" else "friend",
+                "body" to text, "created_at" to first.plusSeconds(seconds).toString(),
+            ))
+        }
+        message("friend", 0, "Are you free for a call after dinner?")
+        message("actor", 70, "Yes, around eight works for me")
+        message("friend", 120, "Great, I found the photos from our trip")
+        message("friend", 150, "I’ll share my screen")
+        handler = { action, body ->
+            when (action) {
+                "snapshot" -> snapshot().apply {
+                    getJSONArray("people").getJSONObject(0).put("last_seen", Instant.now().toString())
+                    getJSONArray("people").put(obj("id" to "nadia", "username" to "Nadia"))
+                    getJSONArray("friends").put(obj(
+                        "id" to "second", "requester" to "nadia", "recipient" to "actor", "status" to "accepted",
+                    ))
+                }
+                "messages" -> if (body.has("after")) JSONArray() else thread
+                else -> JSONObject()
+            }
+        }
+        launch()
+        compose.waitUntil(8_000) { compose.onAllNodesWithText("Nadia").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Bob").assertIsDisplayed()
+        compose.onNodeWithContentDescription("3 unread messages", useUnmergedTree = true).assertIsDisplayed()
+        capture("friends")
+        compose.onNodeWithText("Bob").performClick()
+        compose.waitUntil(8_000) { compose.onAllNodesWithText("I’ll share my screen").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("I’ll share my screen").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Send message").assertIsDisplayed().assertIsNotEnabled()
+        capture("conversation")
+        compose.onNodeWithText("Block friend").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Conversation options").performClick()
+        compose.onNodeWithText("Block friend").performClick()
+        compose.onNodeWithText("Block Bob?").assertIsDisplayed()
+        compose.onNodeWithText("Cancel").performClick()
+        assertFalse("Opening and dismissing the confirmation must not block a friend", "block" in requests)
+        compose.onNodeWithContentDescription("Voice call").assertIsDisplayed()
     }
 
     @Test fun realServicePromotesBeforeNetworkKeepsRingingClosedAndSurvivesRecreation() {
@@ -199,6 +243,7 @@ class ReliabilityInstrumentedTest {
             scenario = ActivityScenario.launch(Intent(context, MainActivity::class.java))
             compose.waitUntil(5_000) { compose.onAllNodesWithText("Accept").fetchSemanticsNodes().isNotEmpty() }
             switch.assertDoesNotExist()
+            capture("incoming")
             compose.onNodeWithText("Accept").performClick()
             compose.waitUntil(5_000) { CallRuntime.coordinator?.media?.engine != null }
             val engine = CallRuntime.coordinator!!.media!!.engine!!
@@ -207,12 +252,36 @@ class ReliabilityInstrumentedTest {
             onMain { engine.toggleMute() }
             compose.onNodeWithText("Ready when you unmute").assertIsDisplayed()
             capture("call-noise-suppression")
+            compose.onNodeWithContentDescription("End call").assertIsDisplayed()
+            compose.onNodeWithContentDescription("Share screen").performClick()
+            compose.onNodeWithText("Share your screen").assertIsDisplayed()
+            compose.onNodeWithText("720p").performScrollTo().performClick()
+            compose.onNodeWithText("720p").assertIsSelected()
+            compose.onNodeWithText("60 FPS").performScrollTo().performClick()
+            compose.onNodeWithText("60 FPS").assertIsSelected()
+            compose.onNodeWithText("Start sharing").performScrollTo().assertIsDisplayed()
+            capture("share-options")
+            UiDevice.getInstance(InstrumentationRegistry.getInstrumentation()).pressBack()
+            compose.waitUntil(5_000) { compose.onAllNodesWithText("Start sharing").fetchSemanticsNodes().isEmpty() }
+            assertTrue(engine.muted)
+            val display = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+            scenario!!.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
+            compose.waitUntil(8_000) { display.displayWidth > display.displayHeight }
+            compose.onNodeWithContentDescription("End call").assertIsDisplayed()
+            compose.onNodeWithContentDescription("Share screen").assertIsDisplayed()
+            switch.assertIsDisplayed().assertIsOn()
+            capture("call-landscape")
+            scenario!!.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT }
+            compose.waitUntil(8_000) { display.displayWidth < display.displayHeight }
+            compose.waitForIdle()
             switch.performClick().assertIsOff()
             compose.waitUntil(5_000) { engine.noiseSuppressionStatus == NoiseSuppressionStatus.Disabled }
             assertTrue(engine.muted)
             assertFalse(AudioPreferences(context).noiseSuppression.value)
 
             compose.onNodeWithContentDescription("Minimize call").performClick()
+            compose.onNodeWithText("Return to call · Bob").assertIsDisplayed()
+            capture("call-minimized")
             compose.onNodeWithContentDescription("Settings").performClick()
             compose.onNodeWithText("Audio").assertIsDisplayed()
             switch.assertIsDisplayed().assertIsOff().performClick().assertIsOn()
@@ -441,6 +510,12 @@ class ReliabilityInstrumentedTest {
             }
         }
         scenario=ActivityScenario.launch(Intent(context,MainActivity::class.java))
+        compose.onNodeWithText("Username").assertIsDisplayed()
+        capture("login")
+        compose.onNodeWithText("Have an invitation? Create account").performScrollTo().performClick()
+        compose.onNodeWithText("Invitation code").performScrollTo().assertIsDisplayed()
+        capture("registration")
+        compose.onNodeWithText("Back to log in").performScrollTo().performClick()
         compose.onNodeWithText("Username").performTextInput("Alice")
         compose.onNodeWithText("Password").performTextInput("secret")
         compose.onAllNodesWithText("Log in").onLast().performScrollTo().performClick()
@@ -491,8 +566,21 @@ class ReliabilityInstrumentedTest {
         scenario!!.recreate()
         compose.onNodeWithText("Failed message 11").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Message Bob").performClick().performTextInput("New draft")
-        capture("failed-messages-landscape-large-text")
+        try {
+            compose.waitUntil(12_000) {
+                compose.onAllNodesWithContentDescription("Conversation options").fetchSemanticsNodes().isEmpty()
+            }
+        } finally {
+            capture("failed-messages-landscape-large-text")
+        }
+        compose.onNodeWithText("New draft").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
         compose.onNodeWithContentDescription("Send message").assertIsDisplayed().assertIsEnabled()
+            .assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
+        UiDevice.getInstance(InstrumentationRegistry.getInstrumentation()).pressBack()
+        compose.waitUntil(8_000) {
+            compose.onAllNodesWithContentDescription("Conversation options").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("New draft").assertIsDisplayed()
     }
 
     @Test fun obscuredWindowDoesNotReadUntilFocusReturns() {

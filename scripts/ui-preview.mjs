@@ -55,6 +55,20 @@ const messages = [
   { sender: friend, body: "Great. I can share the photos from our trip." },
   { sender: me, body: "Sounds good. See you then." },
 ].map((message, i) => ({ ...message, id: `10000000-0000-0000-0000-${String(i + 1).padStart(12, "0")}`, recipient: message.sender === me ? friend : me, created_at: new Date(now.getTime() - (4 - i) * 90000).toISOString() }));
+// The browser fixture uses Asia/Dhaka. Exercise midnight, the exact five-minute
+// boundary and sender changes without depending on when the workflow runs.
+const groupedMessages = [
+  [friend, "23:58", "I sent the travel photos"],
+  [friend, "23:59", "Did you see the last one?"],
+  [friend, "00:01", "The light was perfect"],
+  [friend, "00:06", "Free for a call?"],
+  [me, "00:07", "Yes, give me a minute"],
+  [me, "00:08", "I’ll grab my headphones"],
+].map(([sender, time, body], index) => ({
+  id: `60000000-0000-0000-0000-${String(index + 1).padStart(12, "0")}`,
+  sender, recipient: sender === me ? friend : me, body,
+  created_at: new Date(`2026-12-${index < 2 ? 20 : 21}T${time}:00+06:00`).toISOString(),
+}));
 const call = { id: "20000000-0000-0000-0000-000000000001", caller: me, callee: friend, kind: "video", status: "active", transport: "direct", created_at: now.toISOString(), updated_at: now.toISOString() };
 const order = (a, b) => Date.parse(a.created_at) - Date.parse(b.created_at) || a.id.localeCompare(b.id);
 const history = (peer, count, prefix = "History", start = 1) => Array.from({ length: count }, (_, index) => ({
@@ -443,13 +457,13 @@ async function outgoingMicrophoneRms(page) {
 }
 
 try {
-  for (const viewport of [{ width: 1120, height: 760 }, { width: 760, height: 560 }]) {
+  for (const viewport of [{ width: 1120, height: 760 }, { width: 760, height: 560 }, { width: 1440, height: 900 }]) {
     const suffix = `${viewport.width}x${viewport.height}`;
     {
       const { context, page } = await openFixture(viewport, "auth");
       await keyboardFocus(page, 'input[autocomplete="username"]');
       await capture(page, `login-${suffix}`);
-      await page.getByRole("button", { name: "Have an invitation? Create account", exact: true }).click();
+      await page.getByRole("button", { name: "Create account", exact: true }).click();
       await page.getByLabel("Invitation code", { exact: true }).waitFor();
       await page.getByRole("button", { name: "Create account", exact: true }).scrollIntoViewIfNeeded();
       await inViewport(page.getByRole("button", { name: "Create account", exact: true }), "Registration action");
@@ -457,19 +471,37 @@ try {
       await context.close();
     }
     {
-      const { context, page } = await openFixture(viewport);
+      const { context, page, fixture } = await openFixture(viewport);
       await page.getByRole("heading", { name: "All friends", exact: true }).waitFor();
       await keyboardFocus(page, 'input[aria-label="Find a friend"]');
+      await page.locator(".unread").waitFor();
+      assert.match(await page.locator(".unread").textContent(), /^\s*2\s+unread\s*$/, "Sidebar reflects the supplied unread count");
       await capture(page, `friends-${suffix}`);
+      await page.getByLabel("Find a friend").fill("No such contact");
+      await page.getByRole("button", { name: "Clear search" }).click();
+      await page.locator(".friend-row").filter({ hasText: "Nadia" }).waitFor();
       await page.getByRole("button", { name: "Pending", exact: true }).click();
       await page.getByText("Incoming friend request", { exact: true }).waitFor();
       await inViewport(page.getByRole("button", { name: "Accept request", exact: true }), "Accept request");
       await capture(page, `requests-${suffix}`);
+      fixture.threads.set(friend, structuredClone(groupedMessages));
       await page.locator(".conversation").filter({ hasText: "Nadia" }).click();
-      await page.getByText(messages.at(-1).body, { exact: true }).waitFor();
+      await page.getByText(groupedMessages.at(-1).body, { exact: true }).waitFor();
+      assert.deepEqual(await page.locator(".message").evaluateAll((rows) => rows.map((row) => row.classList.contains("grouped"))),
+        [false, true, false, false, false, true], "Message groups break at midnight, five minutes and sender changes");
+      assert.equal(await page.locator(".message-day").count(), 2, "Each local date has a single divider");
       await keyboardFocus(page, 'input[aria-label="Message Nadia"]');
       await inViewport(page.locator(".composer"), "Message composer");
       await capture(page, `conversation-${suffix}`);
+      const options = page.getByRole("button", { name: "Conversation options" });
+      const block = page.getByRole("button", { name: "Block friend" });
+      assert.equal(await block.isVisible(), false, "Block is separated from call actions");
+      await options.focus();
+      await page.keyboard.press("Enter");
+      await inViewport(block, "Block friend");
+      await page.keyboard.press("Escape");
+      await block.waitFor({ state: "hidden" });
+      assert.equal(await options.evaluate((node) => node === document.activeElement), true, "Options restores keyboard focus");
       await page.getByRole("button", { name: "Settings", exact: true }).click();
       await page.getByRole("dialog", { name: "Settings", exact: true }).waitFor();
       await inViewport(page.getByRole("button", { name: "Close", exact: true }), "Dialog close");
@@ -490,9 +522,43 @@ try {
       await page.getByRole("button", { name: "Unmute", exact: true }).waitFor();
       await inViewport(page.getByRole("button", { name: "End call", exact: true }), "End call");
       await inViewport(page.locator(".composer"), "In-call message composer");
-      await inViewport(page.getByLabel("Screen quality", { exact: true }), "Call options");
-      await capture(page, `call-muted-${suffix}`);
+      const quality = page.getByLabel("Screen quality", { exact: true });
+      const fps = page.getByLabel("Screen frame rate", { exact: true });
+      const trigger = page.getByRole("button", { name: "Call options", exact: true });
       const microphone = page.getByLabel("Microphone", { exact: true });
+      const compact = viewport.width === 760;
+      await inViewport(page.locator(".video-stage"), "Video stage");
+      assert.equal(await page.locator(".call-buttons").evaluate((row) => {
+        const controls = Array.from(row.children).map((control) => control.getBoundingClientRect());
+        const panel = row.parentElement.getBoundingClientRect();
+        return controls.every((box) => box.bottom <= panel.bottom + 1 && Math.abs(box.y - controls[0].y) < 2);
+      }), true, "Call controls stay together and visible without scrolling");
+      assert.equal(await quality.isVisible(), !compact, "Selectors are inline in wide windows");
+      await capture(page, `call-muted-${suffix}`);
+      if (compact) {
+        await trigger.focus();
+        await page.keyboard.press("Enter");
+        await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "Microphone");
+        const optionsBox = await page.locator("#call-options").boundingBox();
+        const buttonsBox = await page.locator(".call-buttons").boundingBox();
+        assert.ok(optionsBox.y >= 0 && optionsBox.y + optionsBox.height <= buttonsBox.y,
+          "Call options stays above the mute and end call controls");
+        await capture(page, `call-options-${suffix}`);
+      }
+      await inViewport(quality, "Screen quality");
+      await inViewport(fps, "Screen frame rate");
+      await inViewport(microphone, "Microphone");
+      await inViewport(page.getByLabel("Camera", { exact: true }), "Camera");
+      await quality.selectOption("720p");
+      await fps.selectOption("60");
+      if (compact) {
+        await page.keyboard.press("Escape");
+        await quality.waitFor({ state: "hidden" });
+        assert.equal(await trigger.evaluate((node) => node === document.activeElement), true, "Call options restores focus on Escape");
+        await trigger.click();
+      }
+      assert.equal(await quality.inputValue(), "720p", "Quality survives closing Call options");
+      assert.equal(await fps.inputValue(), "60", "Frame rate survives closing Call options");
       await page.waitForFunction(() => document.querySelector('select[aria-label="Microphone"]')?.value === "fixture-mic");
       await page.evaluate(() => {
         window.__fixtureInputs.push({ deviceId: "busy-headset", kind: "audioinput", label: "New headset", groupId: "fixture" });
@@ -500,6 +566,10 @@ try {
       });
       await microphone.selectOption("busy-headset");
       await page.getByText("Fixture headset unavailable", { exact: true }).waitFor();
+      if (compact) {
+        await quality.waitFor({ state: "hidden" });
+        await trigger.click();
+      }
       assert.equal(await microphone.inputValue(), "fixture-mic", "Failed switch keeps the confirmed input selected");
       await context.close();
     }
@@ -507,20 +577,23 @@ try {
       const { context, page, fixture } = await openFixture(viewport, "noise");
       await startFixtureCall(page, fixture);
       const suppression = page.getByRole("switch", { name: "AI noise suppression", exact: true });
-      const aiStatus = page.getByText("AI noise suppression: On (AI)", { exact: true });
+      const aiStatus = suppression.locator('#filter-status').filter({ hasText: /^On$/ });
+      const offStatus = suppression.locator('#filter-status').filter({ hasText: /^Off$/ });
       await aiStatus.waitFor({ timeout: 12000 }).catch(async () => {
         const currentState = await page.evaluate(() => ({
           status: document.querySelector("[data-noise-suppression]")?.getAttribute("data-noise-suppression"),
-          statusText: document.querySelector(".microphone-status")?.textContent,
+          statusText: document.querySelector("#filter-status")?.textContent,
           errorText: document.querySelector(".call-error")?.textContent,
         }));
         throw new Error(`AI suppression startup state ${JSON.stringify(currentState)}; browser diagnostics ${JSON.stringify(browserDiagnostics.filter((entry) => entry.mode === "noise"))}`);
       });
       assert.equal(await suppression.getAttribute("aria-checked"), "true", "AI suppression is enabled by default");
+      assert.equal(await suppression.getAttribute("data-noise-suppression"), "ai", "The displayed processing mode is active AI");
       await inViewport(suppression, "Noise suppression switch");
       const filteredRms = await outgoingMicrophoneRms(page);
       await suppression.click();
-      await page.getByText("AI noise suppression: Off (Basic)", { exact: true }).waitFor();
+      await offStatus.waitFor();
+      assert.equal(await suppression.getAttribute("aria-checked"), "false", "The switch reflects the disabled filter");
       const bypassRms = await outgoingMicrophoneRms(page);
       noiseMeasurements.push({ viewport: suffix, signal: "noise", filteredRms, bypassRms });
       assert.ok(Number.isFinite(filteredRms) && Number.isFinite(bypassRms), "Noise measurements contain only finite samples");
@@ -529,7 +602,7 @@ try {
       await page.evaluate(() => window.__fixtureSetMicrophoneSignal("voice"));
       const bypassVoiceRms = await outgoingMicrophoneRms(page);
       await suppression.click();
-      await page.getByText("AI noise suppression: On (AI)", { exact: true }).waitFor();
+      await aiStatus.waitFor();
       const filteredVoiceRms = await outgoingMicrophoneRms(page);
       noiseMeasurements.push({ viewport: suffix, signal: "voice", filteredRms: filteredVoiceRms, bypassRms: bypassVoiceRms });
       assert.ok(Number.isFinite(filteredVoiceRms) && Number.isFinite(bypassVoiceRms), "Voiced measurements contain only finite samples");
@@ -539,9 +612,9 @@ try {
       await page.getByRole("button", { name: "Mute", exact: true }).click();
       await page.getByRole("button", { name: "Unmute", exact: true }).waitFor();
       await suppression.click();
-      await page.getByText("AI noise suppression: Off (Basic)", { exact: true }).waitFor();
+      await offStatus.waitFor();
       await suppression.click();
-      await page.getByText("AI noise suppression: On (AI)", { exact: true }).waitFor();
+      await aiStatus.waitFor();
       assert.equal(await page.evaluate(() => window.__fixtureTracks.filter((track) => track.kind === "audio").every((track) => !track.enabled)), true, "Changing suppression keeps microphone capture muted");
       assert.equal(await page.evaluate(() => window.__fixturePeers.at(-1).transceivers[0].sender.track.enabled), false, "Changing suppression keeps outgoing audio muted");
       await capture(page, `call-noise-suppression-${suffix}`);
@@ -665,6 +738,7 @@ try {
       assert.equal(await page.locator(".message-list").getByText(sentBody.body, { exact: true }).count(), 0, "Failed send stays in its original conversation");
       await friendConversation(page, "Nadia");
       await page.getByRole("button", { name: "Couldn’t send. Retry", exact: true }).waitFor();
+      assert.equal(await page.locator(`[data-message-id="${sentBody.id}"] .message-meta`).count(), 1, "Failed send keeps its own metadata");
       assert.equal(await composer().inputValue(), "Newer Nadia draft", "Failure cannot replace typing after Send");
       await page.getByRole("button", { name: "Couldn’t send. Retry", exact: true }).click();
       await eventually(() => fixture.replies.some((item) => item.action === "send" && item.body.id === sentBody.id && item.status === 200), "Retried send acknowledged");
@@ -692,7 +766,12 @@ try {
       const beforeCatchup = fixture.replies.filter((item) => item.action === "messages" && item.body.peer === friend && item.body.after).length;
       await page.evaluate(() => window.dispatchEvent(new Event("focus")));
       await eventually(() => fixture.replies.filter((item) => item.action === "messages" && item.body.peer === friend && item.body.after).length > beforeCatchup, "Catch-up cursor established before offline burst");
-      const burst = history(friend, 125, "Reconnected message", 76).map((message) => ({ ...message, created_at: new Date(now.getTime() + 60000 + Math.floor(Number(message.id.slice(-12)) / 20) * 1000).toISOString() }));
+      // Prior viewports can take over a minute. Start beyond the last confirmed
+      // send in this thread so the burst always follows the catch-up cursor.
+      const latest = Math.max(...fixture.threads.get(friend).map((item) => Date.parse(item.created_at)));
+      const burst = history(friend, 125, "Reconnected message", 76).map((message, index) => ({
+        ...message, created_at: new Date(latest + 1000 + Math.floor(index / 20) * 1000).toISOString(),
+      }));
       fixture.threads.get(friend).push(...burst);
       const readCount = fixture.requests.filter((item) => item.action === "read").length;
       const catchupStart = fixture.replies.length;

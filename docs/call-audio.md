@@ -4,9 +4,9 @@ BroTalk v0.1.7 adds an on-device RNNoise model to reduce microphone background n
 
 **AI noise suppression** is on by default. Each device remembers your choice across calls and app restarts.
 
-- On Android v0.1.8 and its preview, open **Settings → Audio** or use the switch above the active call controls. Both switches change the same setting. If you minimize a call and change it in Settings, the microphone filter updates during that call.
+- On Android v0.1.8 and later, open **Settings → Audio** or use the switch in the active call. Both switches change the same setting. If you minimize a call and change it in Settings, the microphone filter updates during that call.
 - On Android v0.1.7, expand an active call and tap **More**. The switch is below **Speaker**.
-- On Windows, look beside the active call controls.
+- On Windows, use **AI noise suppression** beside the active call controls. In a compact v0.1.9 window, **Call options** contains the microphone and camera selectors and screen sharing settings.
 
 Switching it off bypasses RNNoise and keeps basic microphone processing, including echo cancellation and automatic microphone level adjustment. Android also retains its platform noise suppression while AI filtering is active. Windows requests that the browser disable basic noise suppression while RNNoise is active.
 

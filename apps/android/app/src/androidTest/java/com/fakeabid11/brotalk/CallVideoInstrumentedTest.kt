@@ -18,8 +18,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import androidx.test.platform.app.InstrumentationRegistry
-import androidx.test.uiautomator.UiDevice
 import io.livekit.android.LiveKit
 import io.livekit.android.renderer.TextureViewRenderer
 import livekit.org.webrtc.EglBase
@@ -113,6 +111,7 @@ class CallVideoInstrumentedTest {
         val height = if (!fill && rotation == 0) short else side
         val inset = density.roundToInt()
         compose.waitForIdle()
+        var verified = false
         try {
             compose.waitUntil(12_000) {
                 val bounds = compose.runOnIdle {
@@ -154,12 +153,11 @@ class CallVideoInstrumentedTest {
                     } finally { image.recycle() }
                 }
             }
+            verified = true
         } finally {
-            // Retain the full composition for diagnosis, even on a failed pixel check.
-            runCatching {
-                UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
-                    .executeShellCommand("screencap -p /sdcard/Download/brotalk-ci/video-$name.png")
-            }
+            // Keep a diagnostic if the pixel check failed, preserving the original exception.
+            if (verified) captureDisplay("video-$name")
+            else runCatching { captureDisplay("video-$name") }
         }
     }
 

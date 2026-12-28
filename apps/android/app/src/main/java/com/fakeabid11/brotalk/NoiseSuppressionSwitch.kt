@@ -2,8 +2,6 @@ package com.fakeabid11.brotalk
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -24,8 +22,8 @@ internal fun NoiseSuppressionSwitch(
         null -> "Reduce background noise during calls"
         NoiseSuppressionStatus.Active -> "Active on this device"
         NoiseSuppressionStatus.Starting -> if (engine?.muted == true) "Ready when you unmute" else "Starting…"
-        NoiseSuppressionStatus.Basic -> "AI unavailable · using basic processing"
-        NoiseSuppressionStatus.Disabled -> "AI off · basic processing remains"
+        NoiseSuppressionStatus.Basic -> "AI unavailable · basic filtering on"
+        NoiseSuppressionStatus.Disabled -> "Basic filtering only"
     }
     Row(
         modifier.fillMaxWidth().heightIn(min = 56.dp)
@@ -34,8 +32,7 @@ internal fun NoiseSuppressionSwitch(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        if (engine != null) Icon(Icons.Default.GraphicEq, null, tint = if (checked) BroTalkColors.Accent else BroTalkColors.Secondary)
-        Column(Modifier.weight(1f)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("AI noise suppression", style = MaterialTheme.typography.titleSmall, color = BroTalkColors.Text)
             Text(detail, color = BroTalkColors.Secondary, style = MaterialTheme.typography.bodySmall)
         }

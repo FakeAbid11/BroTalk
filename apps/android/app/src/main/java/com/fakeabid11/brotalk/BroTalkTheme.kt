@@ -13,6 +13,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -109,18 +111,28 @@ internal fun BroTalkTheme(content: @Composable () -> Unit) {
     )
 }
 
+private val avatarPalette = listOf(Color(0xff45495e), Color(0xff3d514b), Color(0xff57494b), Color(0xff504b3e))
+
 @Composable
 internal fun BroTalkAvatar(name: String, size: Dp = 40.dp) {
-    val palette = listOf(Color(0xff45495e), Color(0xff3d514b), Color(0xff57494b), Color(0xff504b3e))
-    val color = palette[Math.floorMod(name.sumOf { it.code }, palette.size)]
+    val color = avatarPalette[Math.floorMod(name.sumOf { it.code }, avatarPalette.size)]
+    val radius = when {
+        size >= 64.dp -> 16.dp
+        size >= 40.dp -> 12.dp
+        else -> 8.dp
+    }
+    // Initials are decoration next to a fully scalable, accessible username.
+    val initialsSize = with(LocalDensity.current) { (size * .36f).toSp() }
     Box(
-        Modifier.size(size).background(color, RoundedCornerShape(if (size >= 64.dp) 16.dp else 12.dp)),
+        Modifier.size(size).background(color, RoundedCornerShape(radius)).clearAndSetSemantics {},
         contentAlignment = Alignment.Center,
     ) {
         Text(
             name.take(2).uppercase(),
             color = BroTalkColors.Text,
-            fontSize = when { size >= 96.dp -> 32.sp; size >= 64.dp -> 20.sp; size >= 40.dp -> 14.sp; else -> 12.sp },
+            fontSize = initialsSize,
+            lineHeight = initialsSize,
+            maxLines = 1,
             fontWeight = FontWeight.Medium,
         )
     }

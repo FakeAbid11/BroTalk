@@ -208,6 +208,7 @@ jobs:
       matrix:
         api-level: [34, 35]
     env:
+      ANDROID_TEST_API: ${{ matrix.api-level }}
       SUPABASE_URL: https://fixture.invalid
       SUPABASE_PUBLISHABLE_KEY: fixture-only
       GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
@@ -240,6 +241,7 @@ jobs:
           target: google_apis
           arch: x86_64
           profile: pixel_2
+          ram-size: 3072M
           disk-size: 2048M
           emulator-boot-timeout: 360
           disable-animations: true

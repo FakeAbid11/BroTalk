@@ -1,9 +1,9 @@
-BroTalk v0.1.8 improves calling and message delivery on Windows and Android. Install the signed Android APK (version code 10) over v0.1.7 or the preview to keep your settings.
+BroTalk v0.1.9 makes conversations easier to scan and gives calls more room on smaller screens. Install the signed Android APK (version code 11) over v0.1.8 to keep your settings.
 
-- **Android calls** can be answered again after a temporary network failure if the caller is still ringing. Ending a call during startup also cleans up a delayed connection.
-- **Android video** keeps the visible picture rounded in Fit and Fill. You can change **AI noise suppression** from **Settings → Audio** or directly above the in-call controls. The filter runs on your device and remembers your choice.
-- **Windows calls** handle incoming video over LiveKit and wait for a usable connection before sharing a screen. The microphone menu refreshes when you connect a headset and reflects the working input after a failed switch.
-- **Messages** keep their order when both friends send at once. Confirmation from the server clears pending retries, and retrying a saved message no longer triggers an extra push notification.
+- **Chat** groups consecutive messages from the same person within five minutes. A new day starts a new group, and failed messages keep their own Retry action.
+- **Friends** shows unread counts beside BroTalk’s two-line mark. Open a conversation’s options to block someone, away from the call buttons.
+- **Windows calls** keep mute, camera, share, noise suppression and hang-up controls in reach. In smaller windows, open **Call options** to choose a microphone, camera, sharing resolution or frame rate.
+- **Android** has clearer error text, easier-to-reach call controls and more room for larger text. Change noise suppression during a call or in **Settings → Audio**.
 
 GitHub Actions builds and tests both apps. [Physical device checks](https://github.com/FakeAbid11/BroTalk/blob/main/docs/verification.md) are still pending for speech quality, mute behavior, live video corners, latency, CPU and battery use, and shared audio.
 
