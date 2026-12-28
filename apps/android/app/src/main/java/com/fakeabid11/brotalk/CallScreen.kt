@@ -422,21 +422,15 @@ internal fun CallHost(
                         }
                     }
                 } else {
-                    Text("Share your screen", style = MaterialTheme.typography.headlineSmall)
                     val active = current.activeShare
                     if (active != null) {
-                        val resolution = if (active.width == 0) "Source" else "${active.width}p"
-                        Text(
-                            "Choose what to share in Android. Your current screen may stay visible while you choose.",
-                            color = CallSecondary, style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.padding(vertical = 12.dp),
-                        )
-                        ActiveShareControls(
-                            "${current.sharingLabel()} · $resolution · ${active.fps} FPS",
+                        ActiveSharePanel(
+                            current.sharingLabel(), active,
                             enabled && !shareBusy, ::chooseScreen, ::stopSharing,
                         )
                         return@Column
                     }
+                    Text("Share your screen", style = MaterialTheme.typography.headlineSmall)
                     Text("Choose the quality here, then pick what to share in Android", color = CallSecondary, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 8.dp))
                     val canEdit = !shareBusy
                     Spacer(Modifier.height(24.dp))
@@ -480,9 +474,27 @@ internal fun CallHost(
     }
 }
 
+@Composable
+internal fun ActiveSharePanel(
+    status: String,
+    active: ScreenShare,
+    enabled: Boolean,
+    onChange: () -> Unit,
+    onStop: () -> Unit,
+) {
+    val resolution = if (active.width == 0) "Source" else "${active.width}p"
+    Text("Share your screen", style = MaterialTheme.typography.headlineSmall)
+    Text(
+        "Choose what to share in Android. Your current screen may stay visible while you choose.",
+        color = CallSecondary, style = MaterialTheme.typography.bodyMedium,
+        modifier = Modifier.padding(vertical = 12.dp),
+    )
+    ActiveShareControls("$status · $resolution · ${active.fps} FPS", enabled, onChange, onStop)
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun ActiveShareControls(
+private fun ActiveShareControls(
     status: String,
     enabled: Boolean,
     onChange: () -> Unit,

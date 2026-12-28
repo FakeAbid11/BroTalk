@@ -3,8 +3,13 @@ package com.fakeabid11.brotalk
 import android.content.Context
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Surface
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.mutableStateOf
@@ -42,18 +47,27 @@ class AppearanceInstrumentedTest {
         var stops = 0
         compose.setContent {
             BroTalkTheme {
-                Surface {
-                    ActiveShareControls(
-                        status = "Sharing screen and device audio · 1080p · 30 FPS",
-                        enabled = !busy.value,
-                        onChange = { changes++; busy.value = true },
-                        onStop = { stops++ },
-                    )
+                Surface(color = BroTalkColors.CallBackground) {
+                    Box(Modifier.fillMaxSize().safeDrawingPadding(), contentAlignment = Alignment.BottomCenter) {
+                        Surface(color = BroTalkColors.Panel, contentColor = BroTalkColors.Text) {
+                            Column(Modifier.padding(horizontal = 24.dp, vertical = 28.dp)) {
+                                ActiveSharePanel(
+                                    status = "Sharing screen and device audio",
+                                    active = ScreenShare(1080, 30, true),
+                                    enabled = !busy.value,
+                                    onChange = { changes++; busy.value = true },
+                                    onStop = { stops++ },
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
         val change = compose.onNodeWithText("Change screen")
         val stop = compose.onNodeWithText("Stop sharing")
+        compose.onNodeWithText("Sharing screen and device audio · 1080p · 30 FPS").assertIsDisplayed()
+        stop.assertIsDisplayed()
         change.assertIsDisplayed()
         captureDisplay("change-screen")
         change.performClick()

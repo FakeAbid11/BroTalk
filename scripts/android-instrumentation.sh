@@ -23,7 +23,7 @@ screens=apps/android/app/build/reports/emulator-screenshots
 mkdir -p "$screens"
 adb pull /sdcard/Download/brotalk-ci/. "$screens/"
 if (( test_status != 0 )); then exit "$test_status"; fi
-for name in login registration friends conversation incoming call-noise-suppression share-options call-minimized settings-audio \
+for name in login registration friends conversation incoming call-noise-suppression share-options change-screen call-minimized settings-audio \
     call-landscape password-error-landscape-large-text failed-messages-landscape-large-text video-fit video-fill video-sharing; do
   if [[ ! -s "$screens/$name.png" ]]; then
     echo "::error::Missing Android preview $name.png"
