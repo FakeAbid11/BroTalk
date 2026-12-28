@@ -1640,7 +1640,7 @@ main:has(.game-overlay) > :not(.game-overlay),
 .game-overlay {
   display: grid;
   align-content: center;
-  gap: 4px;
+  gap: 2px;
   height: 100%;
   max-height: 100%;
   padding: 4px 12px;
@@ -1649,14 +1649,19 @@ main:has(.game-overlay) > :not(.game-overlay),
 .game-overlay .call-status {
   margin: 0;
   justify-content: center;
+  gap: 8px;
+  min-width: 0;
+  line-height: 20px;
 }
 .game-overlay .call-buttons {
   margin: 0;
-  gap: 12px;
+  gap: 8px;
 }
 .game-overlay .call-buttons > .icon-button {
-  height: 36px;
-  width: 40px;
+  height: 44px;
+  width: 44px;
+  flex: 0 0 44px;
+  border-radius: 10px;
 }
 .game-overlay .call-connection,
 .game-overlay .overlay-peer {
@@ -1677,8 +1682,9 @@ main:has(.game-overlay) > :not(.game-overlay),
   color: var(--secondary);
   cursor: move;
   user-select: none;
-  font-size: 12px;
-  line-height: 18px;
+  font-size: 11px;
+  line-height: 16px;
+  white-space: nowrap;
 }
 @media (prefers-reduced-motion: reduce) {
   * {

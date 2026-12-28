@@ -831,6 +831,16 @@ try {
         await page.setViewportSize({ width: 392, height: 104 });
         await inViewport(page.getByRole("button", { name: "Restore BroTalk" }), "Restore overlay");
         await inViewport(page.getByRole("button", { name: "End call" }), "Hang up from overlay");
+        if (!(await page.locator(".overlay-hint").innerText()).includes("M mute · V camera · S share · Esc exit"))
+          throw new Error("Overlay shortcuts are not visible");
+        await page.keyboard.press("m");
+        await page.getByRole("button", { name: "Unmute", exact: true }).waitFor();
+        await page.keyboard.press("m");
+        await page.getByRole("button", { name: "Mute", exact: true }).waitFor();
+        await page.keyboard.press("v");
+        await page.getByRole("button", { name: "Turn camera off", exact: true }).waitFor();
+        await page.keyboard.press("v");
+        await page.getByRole("button", { name: "Turn camera on", exact: true }).waitFor();
         await page.getByRole("button", { name: "Mute", exact: true }).click();
         await page.getByRole("button", { name: "Unmute", exact: true }).waitFor();
         await capture(page, "game-overlay");
