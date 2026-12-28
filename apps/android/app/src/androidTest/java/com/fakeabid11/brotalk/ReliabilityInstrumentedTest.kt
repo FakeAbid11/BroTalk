@@ -7,6 +7,7 @@ import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
@@ -565,8 +566,18 @@ class ReliabilityInstrumentedTest {
         scenario!!.recreate()
         compose.onNodeWithText("Failed message 11").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Message Bob").performClick().performTextInput("New draft")
+        compose.waitUntil(8_000) {
+            compose.onAllNodesWithContentDescription("Conversation options").fetchSemanticsNodes().isEmpty()
+        }
         capture("failed-messages-landscape-large-text")
+        compose.onNodeWithText("New draft").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
         compose.onNodeWithContentDescription("Send message").assertIsDisplayed().assertIsEnabled()
+            .assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
+        UiDevice.getInstance(InstrumentationRegistry.getInstrumentation()).pressBack()
+        compose.waitUntil(8_000) {
+            compose.onAllNodesWithContentDescription("Conversation options").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("New draft").assertIsDisplayed()
     }
 
     @Test fun obscuredWindowDoesNotReadUntilFocusReturns() {

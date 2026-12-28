@@ -33,7 +33,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
@@ -339,7 +341,12 @@ private fun AuthScreen(onLogin: () -> Unit, onError: (String) -> Unit) {
     val keyboard=LocalSoftwareKeyboardController.current
     LaunchedEffect(call?.text("id"),callExpanded) { if(callExpanded) { keyboard?.hide();openDialog("") } }
     BackHandler(peer!=null&&!callExpanded){peer=null}
-    Scaffold(snackbarHost={SnackbarHost(snackbar)},containerColor=Background,contentWindowInsets=WindowInsets.safeDrawing,topBar={if(signedIn&&!callExpanded)TopAppBar(title={Text(if(peer!=null)selected?.text("username")?:"Conversation" else "BroTalk",style=MaterialTheme.typography.titleLarge,maxLines=1,overflow=TextOverflow.Ellipsis)},navigationIcon={if(peer!=null)ActionIcon("Back",Icons.AutoMirrored.Filled.ArrowBack){peer=null}},colors=TopAppBarDefaults.topAppBarColors(containerColor=Panel),actions={
+    // A landscape keyboard can leave less than 120 dp for the conversation.
+    // Keep the recipient beside the draft until the full toolbar can return.
+    val compactComposer = peer != null && !callExpanded &&
+        LocalConfiguration.current.screenHeightDp < 500 &&
+        WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    Scaffold(snackbarHost={SnackbarHost(snackbar)},containerColor=Background,contentWindowInsets=WindowInsets.safeDrawing,topBar={if(signedIn&&!callExpanded&&!compactComposer)TopAppBar(title={Text(if(peer!=null)selected?.text("username")?:"Conversation" else "BroTalk",style=MaterialTheme.typography.titleLarge,maxLines=1,overflow=TextOverflow.Ellipsis)},navigationIcon={if(peer!=null)ActionIcon("Back",Icons.AutoMirrored.Filled.ArrowBack){peer=null}},colors=TopAppBarDefaults.topAppBarColors(containerColor=Panel),actions={
         if (peer != null) {
             if (call == null) {
                 ActionIcon("Voice call", Icons.Default.Call) { requestCall("voice") }
@@ -479,9 +486,19 @@ private fun AuthScreen(onLogin: () -> Unit, onError: (String) -> Unit) {
                 var lastTyping by remember(account, peer) { mutableLongStateOf(0) }
                 HorizontalDivider(color = BroTalkColors.Border)
                 Row(
-                    Modifier.fillMaxWidth().background(Panel).padding(12.dp),
-                    verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    Modifier.fillMaxWidth().background(Panel)
+                        .padding(horizontal = 12.dp, vertical = if (compactComposer) 4.dp else 12.dp),
+                    verticalAlignment = if (compactComposer) Alignment.CenterVertically else Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    if (compactComposer) {
+                        Text(
+                            selected?.text("username") ?: "Friend",
+                            modifier = Modifier.widthIn(max = 104.dp),
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                     OutlinedTextField(
                         draft,
                         {
@@ -493,7 +510,8 @@ private fun AuthScreen(onLogin: () -> Unit, onError: (String) -> Unit) {
                             }
                         },
                         placeholder = { Text("Message ${selected?.text("username") ?: "friend"}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        modifier = Modifier.weight(1f), maxLines = 5, shape = MaterialTheme.shapes.small,
+                        modifier = Modifier.weight(1f), maxLines = if (compactComposer) 1 else 5,
+                        shape = MaterialTheme.shapes.small,
                     )
                     FilledIconButton(
                         onClick={peer?.let {selectedPeer->conversation.beginSend()?.let {sendMessage(conversation,selectedPeer,it)}}},

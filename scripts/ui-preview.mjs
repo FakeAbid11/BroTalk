@@ -539,6 +539,10 @@ try {
         await trigger.focus();
         await page.keyboard.press("Enter");
         await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "Microphone");
+        const optionsBox = await page.locator("#call-options").boundingBox();
+        const buttonsBox = await page.locator(".call-buttons").boundingBox();
+        assert.ok(optionsBox.y >= 0 && optionsBox.y + optionsBox.height <= buttonsBox.y,
+          "Call options stays above the mute and end call controls");
         await capture(page, `call-options-${suffix}`);
       }
       await inViewport(quality, "Screen quality");
@@ -762,7 +766,12 @@ try {
       const beforeCatchup = fixture.replies.filter((item) => item.action === "messages" && item.body.peer === friend && item.body.after).length;
       await page.evaluate(() => window.dispatchEvent(new Event("focus")));
       await eventually(() => fixture.replies.filter((item) => item.action === "messages" && item.body.peer === friend && item.body.after).length > beforeCatchup, "Catch-up cursor established before offline burst");
-      const burst = history(friend, 125, "Reconnected message", 76).map((message) => ({ ...message, created_at: new Date(now.getTime() + 60000 + Math.floor(Number(message.id.slice(-12)) / 20) * 1000).toISOString() }));
+      // Prior viewports can take over a minute. Start beyond the last confirmed
+      // send in this thread so the burst always follows the catch-up cursor.
+      const latest = Math.max(...fixture.threads.get(friend).map((item) => Date.parse(item.created_at)));
+      const burst = history(friend, 125, "Reconnected message", 76).map((message, index) => ({
+        ...message, created_at: new Date(latest + 1000 + Math.floor(index / 20) * 1000).toISOString(),
+      }));
       fixture.threads.get(friend).push(...burst);
       const readCount = fixture.requests.filter((item) => item.action === "read").length;
       const catchupStart = fixture.replies.length;
