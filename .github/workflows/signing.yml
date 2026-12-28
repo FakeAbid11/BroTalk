@@ -20,8 +20,8 @@ jobs:
           echo "6ccfa6624a89ef001477ca2c8d2dda50414ea9001f0d8c1348dd8e3eae586bb0  $RUNNER_TEMP/app-release.apk" | sha256sum -c -
           apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
           "$apksigner" verify --print-certs "$RUNNER_TEMP/app-release.apk" | tee "$RUNNER_TEMP/certs"
-          awk '/^Signer .*certificate SHA-256 digest: / { print tolower($NF) }' "$RUNNER_TEMP/certs" | sort -u > "$RUNNER_TEMP/signer"
-          grep -Ex '[0-9a-f]{64}' "$RUNNER_TEMP/signer"
+          awk '/Signer.*certificate SHA-256 digest: / { print tolower($NF) }' "$RUNNER_TEMP/certs" | sort -u > "$RUNNER_TEMP/signer"
+          echo fda5a6f0abffc6a0d436a3d895d333b001a5c11026dda9badd6e187a82f7b98a | diff - "$RUNNER_TEMP/signer"
       - name: Reprotect the existing private key and certificate
         env:
           OWNER_SETUP_CODE: ${{ secrets.OWNER_SETUP_CODE }}
