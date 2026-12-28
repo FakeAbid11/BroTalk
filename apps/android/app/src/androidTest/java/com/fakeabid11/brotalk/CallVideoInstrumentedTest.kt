@@ -91,9 +91,15 @@ class CallVideoInstrumentedTest {
     }
 
     private fun sendFrame(view: TextureViewRenderer, local: Boolean, rotation: Int) {
-        // BT.601 limited range, white remote video and a green preview.
+        // Two dark markers on white remote video. A square center crop loses
+        // the outer marker and moves the inner one left. Local preview stays green.
         val buffer = JavaI420Buffer.allocate(320, 180)
-        buffer.dataY.put(ByteArray(320 * 180) { (if (local) 145 else 235).toByte() })
+        val luma = ByteArray(320 * 180) { (if (local) 145 else 235).toByte() }
+        if (!local) for (row in 78 until 102) {
+            luma.fill(16, row * 320 + 20, row * 320 + 44)
+            luma.fill(16, row * 320 + 113, row * 320 + 137)
+        }
+        buffer.dataY.put(luma)
         buffer.dataU.put(ByteArray(160 * 90) { (if (local) 54 else 128).toByte() })
         buffer.dataV.put(ByteArray(160 * 90) { (if (local) 34 else 128).toByte() })
         val frame = VideoFrame(buffer, rotation, System.nanoTime())
@@ -128,7 +134,15 @@ class CallVideoInstrumentedTest {
                         val y = image.height - 1
                         fun white(c: Int) = Color.red(c) > 200 && Color.green(c) > 200 && Color.blue(c) > 200
                         fun video(c: Int) = if (local) Color.green(c) > 175 && Color.red(c) < 80 else white(c)
-                        video(image.getPixel(x / 2, y / 2)) &&
+                        fun dark(px: Int, py: Int) = Color.red(image.getPixel(px, py)) < 70
+                        val markers = when {
+                            local -> true
+                            rotation == 90 -> dark(x / 2, y / 10) && dark(x / 2, y * 125 / 320) &&
+                                white(image.getPixel(x / 2, y * 9 / 10))
+                            fill -> white(image.getPixel(x / 10, y / 2)) && dark(x * 55 / 180, y / 2)
+                            else -> dark(x / 10, y / 2) && dark(x * 125 / 320, y / 2)
+                        }
+                        markers && video(image.getPixel(x / 2, y / 2)) &&
                             video(image.getPixel(3 * inset, y / 2)) &&
                             video(image.getPixel(x / 2, 3 * inset)) &&
                             listOf(inset, x - inset).all { px ->

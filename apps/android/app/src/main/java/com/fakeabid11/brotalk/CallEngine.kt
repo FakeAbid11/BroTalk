@@ -92,11 +92,7 @@ internal class CallEngine(private val context: Context, val id: String, private 
         // The service owns this subscription and cancels it along with the call.
         scope.launch {
             noisePreference.collect { enabled ->
-                val wasEnabled = noiseProcessor.status != NoiseSuppressionStatus.Disabled
-                if (!stopped && session.isCurrent() && enabled != wasEnabled) {
-                    noiseProcessor.setEnabled(enabled)
-                    noiseSuppressionStatus = noiseProcessor.status
-                }
+                if (!stopped && session.isCurrent()) noiseProcessor.setEnabled(enabled)
             }
         }
     }

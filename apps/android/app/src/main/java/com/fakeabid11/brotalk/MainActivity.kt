@@ -163,10 +163,20 @@ class MainActivity : ComponentActivity() {
     val permissions=rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()){
         val requested=pendingCall;pendingCall=null
         if(requested!=null && requested.third.isCurrent() && activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)){
-            val microphone=CallPermissions.granted(context, Manifest.permission.RECORD_AUDIO)
-            val camera=CallPermissions.granted(context, Manifest.permission.CAMERA)
-            if(microphone&&(requested.second!="video"||camera))try {CallRuntime.request(context,requested.third,"call_start",obj("peer" to requested.first,"kind" to requested.second))} catch(failure:Exception){error=failure.message?:"Call unavailable"}
-            else error=if(!microphone)"Microphone permission is required for calls" else "Camera permission is required for video calls"
+            val missing = CallPermissions.missingReason(context, requested.second)
+            if (missing != null) error = missing
+            else try {
+                CallRuntime.request(context, requested.third, "call_start", obj("peer" to requested.first, "kind" to requested.second))
+            } catch (failure: Exception) { error = failure.message ?: "Call unavailable" }
+        }
+    }
+    fun requestCall(kind: String) {
+        val recipient = peer ?: return
+        pendingCall = Triple(recipient, kind, CallSession.capture())
+        try { permissions.launch(CallPermissions.required(kind)) }
+        catch (failure: Exception) {
+            pendingCall = null
+            error = failure.message ?: "Could not request call permissions"
         }
     }
     LaunchedEffect(error){if(error.isNotEmpty()){snackbar.showSnackbar(error);error=""}}
@@ -193,6 +203,10 @@ class MainActivity : ComponentActivity() {
                         reconnecting=false
                         val updatedCalls=data.optJSONArray("calls")?.objects()?:emptyList()
                         CallAlerts.reconcile(updatedCalls.filter {it.text("id") !in CallRuntime.dismissed},actor)
+                        // Once answered (including on another device), stale ringing
+                        // snapshots must never offer this call for acceptance again.
+                        updatedCalls.filter { it.text("callee") == actor && it.text("status") == "active" }
+                            .forEach { if (it.text("id") !in CallRuntime.dismissed) CallRuntime.dismissed += it.text("id") }
                         updatedCalls.forEach {CallRuntime.coordinator?.update(it)}
                         activity.deepCall?.let { requested ->
                             if(updatedCalls.any {it.text("id")==requested&&it.text("status") in listOf("ringing","active")})openedCall=requested
@@ -242,7 +256,13 @@ class MainActivity : ComponentActivity() {
     LaunchedEffect(call?.text("id"),callExpanded) { if(callExpanded) { keyboard?.hide();openDialog("") } }
     BackHandler(peer!=null&&!callExpanded){peer=null}
     Scaffold(snackbarHost={SnackbarHost(snackbar)},containerColor=Background,contentWindowInsets=WindowInsets.safeDrawing,topBar={if(signedIn&&!callExpanded)TopAppBar(title={Text(if(peer!=null)selected?.text("username")?:"Conversation" else "BroTalk",style=MaterialTheme.typography.titleLarge,maxLines=1,overflow=TextOverflow.Ellipsis)},navigationIcon={if(peer!=null)ActionIcon("Back",Icons.AutoMirrored.Filled.ArrowBack){peer=null}},colors=TopAppBarDefaults.topAppBarColors(containerColor=Panel),actions={
-        if(peer!=null){if(call==null){ActionIcon("Voice call",Icons.Default.Call){pendingCall=Triple(peer!!,"voice",CallSession.capture());permissions.launch(arrayOf(Manifest.permission.RECORD_AUDIO))};ActionIcon("Video call",Icons.Default.Videocam){pendingCall=Triple(peer!!,"video",CallSession.capture());permissions.launch(arrayOf(Manifest.permission.RECORD_AUDIO,Manifest.permission.CAMERA))}};ActionIcon("Block",Icons.Default.Block){openDialog("block")}}
+        if (peer != null) {
+            if (call == null) {
+                ActionIcon("Voice call", Icons.Default.Call) { requestCall("voice") }
+                ActionIcon("Video call", Icons.Default.Videocam) { requestCall("video") }
+            }
+            ActionIcon("Block", Icons.Default.Block) { openDialog("block") }
+        }
         else {ActionIcon("Add friend",Icons.Default.PersonAdd){openDialog("add")};if(me?.optBoolean("owner")==true)ActionIcon("Owner",Icons.Default.Shield){openDialog("owner");generated="";users=emptyList();invites=emptyList();dialogRun {val version=dialogGeneration;val loadedUsers=(Api.call("owner_users") as JSONArray).objects();val loadedInvites=(Api.call("owner_invites") as JSONArray).objects();if(version==dialogGeneration){users=loadedUsers;invites=loadedInvites}}};ActionIcon("Settings",Icons.Default.Settings){openDialog("settings")}}
     })}){padding->
         if(!signedIn){AuthScreen({authRevision=Api.sessionRevision;signedIn=true},{error=it});return@Scaffold}

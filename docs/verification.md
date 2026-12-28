@@ -1,5 +1,13 @@
 # Verification record
 
+## v0.1.8
+
+The signed Android release uses version code 10 and can update v0.1.7 (code 8) and 0.1.8-preview.1 (code 9). Windows and Android should both report 0.1.8. Each published release links the matching GitHub Actions build and backend deployment.
+
+For a preview or a branch build, open **Actions → Verify and build**, select the matching branch and commit, and download the **brotalk-android** artifact within three days of the run. Extract the APK and confirm its version in Android app information. Published installers are on **Releases**.
+
+On a phone and Windows computer, retry an incoming call after briefly disconnecting, hang up during outgoing startup, and confirm the other device stops ringing. Check moving camera video and screen sharing on both direct and LiveKit calls. Plug in a headset while connected and check the input after a failed change. Send messages from both devices during a reconnect and check that each arrives once without a stale retry prompt. Verify the audio and video checks below on physical devices.
+
 ## Android call preview after v0.1.7
 
 The preview APK uses version code 9 and the existing signing identity. Install it over v0.1.7 to keep the saved noise suppression preference. The next published Android build should use a higher version code.

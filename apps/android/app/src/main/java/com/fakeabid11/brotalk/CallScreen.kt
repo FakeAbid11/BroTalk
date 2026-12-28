@@ -115,14 +115,13 @@ internal fun CallHost(
     // These launchers intentionally live outside the full screen and sheet branches.
     val acceptPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         if (accepting && lifetime.alive && session.isCurrent() && !ending && latestStatus == "ringing" && activity.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
-            val microphoneGranted = CallPermissions.granted(context, Manifest.permission.RECORD_AUDIO)
-            val cameraGranted = call.text("kind") != "video" || CallPermissions.granted(context, Manifest.permission.CAMERA)
-            if (microphoneGranted && cameraGranted) {
+            val missing = CallPermissions.missingReason(context, call.text("kind"))
+            if (missing == null) {
                 try { CallRuntime.request(context, session, "call_accept", obj("id" to id, "kind" to call.text("kind"))) }
                 catch (error: Exception) { reportError(error.message ?: "Call unavailable"); CallAlerts.actionFailed(id) }
             } else {
                 CallAlerts.actionFailed(id)
-                reportError(if (!microphoneGranted) "Microphone permission is required for calls" else "Camera permission is required for video calls")
+                reportError(missing)
             }
         } else CallAlerts.actionFailed(id)
         accepting = false
@@ -164,10 +163,7 @@ internal fun CallHost(
         accepting = true
         CallAlerts.actionStarted(id)
         try {
-            acceptPermission.launch(
-                if (call.text("kind") == "video") arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
-                else arrayOf(Manifest.permission.RECORD_AUDIO)
-            )
+            acceptPermission.launch(CallPermissions.required(call.text("kind")))
         } catch (error: Exception) {
             accepting = false
             CallAlerts.actionFailed(id)

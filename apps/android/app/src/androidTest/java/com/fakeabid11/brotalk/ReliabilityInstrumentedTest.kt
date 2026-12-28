@@ -238,6 +238,68 @@ class ReliabilityInstrumentedTest {
         }
     }
 
+    @Test fun unansweredAfterTemporaryNetworkErrorCanBeAcceptedAgain() {
+        remote = call().put("caller", "friend").put("callee", "actor")
+        val id = remote!!.text("id")
+        handler = { action, _ ->
+            when (action) {
+                "call_accept" -> throw java.io.IOException("Connection interrupted")
+                "snapshot" -> snapshot()
+                else -> JSONObject()
+            }
+        }
+        scenario = ActivityScenario.launch(Intent(context, MainActivity::class.java))
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Accept").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Accept").performClick()
+        compose.waitUntil(5_000) { "call_accept" in requests && CallRuntime.coordinator == null }
+        assertFalse(id in CallRuntime.dismissed)
+        assertFalse("call_end" in requests)
+        assertEquals(0, starts.get())
+        onMain { handler = null }
+        // The transient network error snackbar may cover the bottom controls.
+        compose.onNodeWithText("Accept").assertIsEnabled()
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        compose.waitUntil(5_000) { starts.get() == 1 }
+        assertEquals(2, requests.count { it == "call_accept" })
+        assertEquals("active", remote!!.text("status"))
+    }
+
+    @Test fun notificationEndBeforeStartCommitsClosesTheLateCall() {
+        val allowStart = CompletableDeferred<Unit>()
+        handler = { action, body ->
+            when (action) {
+                "call_start" -> {
+                    allowStart.await()
+                    call(body.text("id")).also { remote = it }
+                }
+                "call_end" -> {
+                    if (remote?.text("id") == body.text("id")) remote = null
+                    ended += body.text("id")
+                    JSONObject()
+                }
+                "snapshot" -> snapshot()
+                "messages" -> JSONArray()
+                else -> JSONObject()
+            }
+        }
+        launch(peer = true)
+        compose.onNodeWithContentDescription("Voice call").performClick()
+        compose.waitUntil(5_000) { "call_start" in requests }
+        val owner = CallRuntime.coordinator!!
+        val id = owner.ownedId
+        onMain {
+            context.startService(Intent(context, CallService::class.java).setAction("END")
+                .putExtra("actor", "actor").putExtra("revision", owner.session.revision).putExtra("call_id", id))
+        }
+        compose.waitUntil(5_000) { ended.size == 1 && CallRuntime.coordinator == null }
+        assertTrue(CallRuntime.markers(context).all().any { it.id == id })
+        allowStart.complete(Unit)
+        compose.waitUntil(5_000) { ended.size == 2 && CallRuntime.markers(context).all().none { it.id == id } }
+        assertEquals(listOf(id, id), ended.toList())
+        assertNull(remote)
+        assertEquals(0, starts.get())
+    }
+
     @Test fun competingDeviceAcceptanceDoesNotEndTheAcceptedCall() {
         remote=call().put("caller","friend").put("callee","actor")
         val id=remote!!.text("id")

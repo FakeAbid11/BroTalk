@@ -8,13 +8,12 @@ on:
       tag:
         description: Release version
         required: true
-        default: v0.1.0
 permissions:
   contents: write
   actions: read
 jobs:
   release:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 8
     env:
       GH_TOKEN: ${{ github.token }}
@@ -40,6 +39,8 @@ jobs:
           JS
       - run: gh run download "$RUN_ID" --name brotalk-windows --dir release
       - run: gh run download "$RUN_ID" --name brotalk-android --dir release
+      - name: Match both installers and release notes to the stable tag
+        run: node scripts/release-version.mjs "$TAG" release
       - name: Generate checksums and publish
         run: |
           cd release
