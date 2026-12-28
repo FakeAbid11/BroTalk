@@ -405,11 +405,17 @@ private fun AuthScreen(onLogin: () -> Unit, onError: (String) -> Unit) {
                 val friendName = selected?.text("username") ?: "Friend"
                 // A landscape keyboard may leave less than one row for history. Keep the
                 // newest failure beside the draft, with an explicit way back to the full list.
-                val compactFailure = if (splitComposer && conversation.replyTo.value == null)
-                    conversation.pending.lastOrNull { !it.sending } else null
+                var retryingId by remember(conversation) { mutableStateOf<String?>(null) }
+                val compactFailure = if (splitComposer && conversation.replyTo.value == null) {
+                    conversation.pending.firstOrNull { it.id == retryingId && it.sending }
+                        ?: conversation.pending.lastOrNull { !it.sending }
+                } else null
                 fun retryPending(item: PendingMessage) {
                     val recipient = peer ?: return
-                    conversation.retry(item.id)?.let { sendMessage(conversation, recipient, it) }
+                    conversation.retry(item.id)?.let {
+                        retryingId = it.id
+                        sendMessage(conversation, recipient, it)
+                    }
                 }
                 val composerFocus = remember(conversation) { FocusRequester() }
                 var replyTo by conversation.replyTo
@@ -439,7 +445,9 @@ private fun AuthScreen(onLogin: () -> Unit, onError: (String) -> Unit) {
                     val nearBottom=lastVisible>=listState.layoutInfo.totalItemsCount-3
                     val pendingRows = if (compactFailure == null) conversation.pending.size else 0
                     if((messages.isNotEmpty()||pendingRows > 0)&&(!loadedOnce||nearBottom)){
-                        listState.scrollToItem(messages.size+pendingRows)
+                        // Keyboard changes can start this effect during Scaffold measurement.
+                        // Apply the scroll on the next layout pass instead of forcing a nested one.
+                        listState.requestScrollToItem(messages.size + pendingRows)
                         loadedOnce=true
                     }
                 }
@@ -560,13 +568,16 @@ private fun AuthScreen(onLogin: () -> Unit, onError: (String) -> Unit) {
                                     keyboard?.hide()
                                 }.padding(start = 10.dp, top = 4.dp, bottom = 4.dp),
                             ) {
-                                Text("Not sent", color = BroTalkColors.ErrorText, style = MaterialTheme.typography.labelMedium,
+                                Text(if (compactFailure.sending) "Sending…" else "Not sent",
+                                    color = if (compactFailure.sending) BroTalkColors.Muted else BroTalkColors.ErrorText,
+                                    style = MaterialTheme.typography.labelMedium,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(compactFailure.body, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                     style = MaterialTheme.typography.bodyMedium, color = BroTalkColors.Text)
                             }
                             TextButton(
                                 onClick = { retryPending(compactFailure) },
+                                enabled = !compactFailure.sending,
                                 modifier = Modifier.heightIn(min = 48.dp).testTag("compact-retry"),
                             ) { Text("Retry", maxLines = 1) }
                         }

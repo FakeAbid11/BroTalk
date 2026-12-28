@@ -695,6 +695,9 @@ class ReliabilityInstrumentedTest {
             compose.onAllNodesWithContentDescription("Conversation options").fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNodeWithText("New draft").assertIsDisplayed()
+        compose.onNodeWithTag("compact-retry").assertDoesNotExist()
+        compose.onNodeWithText("Failed message 11").performScrollTo().assertIsDisplayed()
+        assertEquals(listOf("Failed message 11"), retried.toList())
     }
 
     @Test fun obscuredWindowDoesNotReadUntilFocusReturns() {
