@@ -1,5 +1,11 @@
 # Verification record
 
+## v0.1.15
+
+The Windows browser fixture uses synthetic displays in the full call and game overlay. It switches from a monitor with sound to a window without sound, cancels a second change and stops sharing. Android instrumentation checks separate Change screen and Stop sharing controls and their busy state.
+
+On physical devices, repeat the switch in direct and relayed calls. Check the receiving device for the new picture, no old audio, unchanged microphone mute and uninterrupted call. Cancel the picker, then try ending the call with the picker open. Verify the system capture indicator goes away after stopping. Check Android app-only capture where supported and the Windows game overlay with a real system picker.
+
 ## v0.1.13
 
 Check the hosted screenshots for the message picker, reaction chips, link cards, missed calls and compact overlay. The browser fixture simulates native window commands. The Android fixture checks the content inside a picture-in-picture-sized frame.

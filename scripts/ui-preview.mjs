@@ -219,6 +219,12 @@ async function openFixture(viewport, mode = "friends", initialTheme) {
         ended.status = action === "call_decline" ? "declined" : "ended";
         return fulfill(ended);
       }
+      if (action === "call_media") {
+        const active = snapshot.calls.find((item) => item.id === body.id && item.status === "active");
+        if (!active) return fulfill({ error: "Call unavailable" }, 400);
+        active[active.caller === me ? "caller_sharing" : "callee_sharing"] = body.sharing;
+        return fulfill(active);
+      }
       if (mode === "updates" && action === "update") return fulfill({ available: false });
       const responses = { snapshot, presence: {}, read: {}, signals: [], signal: {}, typing: {}, request: {},
         call_heartbeat: snapshot.calls[0] || { ...call, status: "ended" }, owner_users: people, owner_invites: [],
@@ -341,7 +347,24 @@ async function openFixture(viewport, mode = "friends", initialTheme) {
       setTimeout(paint, 50);
       return tracked(stream);
     } });
-    Object.defineProperty(navigator.mediaDevices, "getDisplayMedia", { value: async () => { throw new Error("Screen capture is outside this fixture"); } });
+    // Only synthetic canvases are available to the picker. The second source
+    // has no audio so stale audio on the previous sender is detectable.
+    window.__fixtureDisplays = [];
+    Object.defineProperty(navigator.mediaDevices, "getDisplayMedia", { value: async () => {
+      const choice = window.__fixtureDisplayChoice;
+      window.__fixtureDisplayChoice = undefined;
+      if (choice === "cancel") throw new DOMException("Picker cancelled", "NotAllowedError");
+      if (!["monitor", "window"].includes(choice)) throw new Error("Unexpected display request");
+      const canvas = document.createElement("canvas");
+      canvas.width = 320; canvas.height = 180;
+      const draw = canvas.getContext("2d");
+      draw.fillStyle = choice === "monitor" ? "#343740" : "#536b80";
+      draw.fillRect(0, 0, canvas.width, canvas.height);
+      const stream = canvas.captureStream(1);
+      if (choice === "monitor") stream.addTrack(audioContext.createMediaStreamDestination().stream.getAudioTracks()[0]);
+      window.__fixtureDisplays.push(stream);
+      return tracked(stream);
+    } });
     // Prevent STUN/ICE or media network traffic in addition to HTTP isolation.
     window.RTCPeerConnection = class FixturePeer {
       constructor() { window.__fixturePeers.push(this); }
@@ -349,7 +372,13 @@ async function openFixture(viewport, mode = "friends", initialTheme) {
       signalingState = "stable";
       transceivers = [];
       addTransceiver(trackOrKind) {
-        const sender = { track: typeof trackOrKind === "string" ? null : trackOrKind, async replaceTrack(track) { this.track = track; }, setStreams() {} };
+        const sender = {
+          track: typeof trackOrKind === "string" ? null : trackOrKind,
+          async replaceTrack(track) { this.track = track; },
+          getParameters() { return { encodings: [{}] }; },
+          async setParameters() {},
+          setStreams() {},
+        };
         const transceiver = { sender, receiver: { track: { kind: typeof trackOrKind === "string" ? trackOrKind : trackOrKind.kind } }, direction: "sendrecv" };
         this.transceivers.push(transceiver);
         return transceiver;
@@ -441,6 +470,43 @@ async function eventually(check, label, timeout = 10000) {
 }
 async function rendered(page) {
   await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+}
+async function checkScreenChange(page, name) {
+  const share = page.getByRole("button", { name: "Share screen", exact: true });
+  const change = page.getByRole("button", { name: "Change screen", exact: true });
+  const stop = page.getByRole("button", { name: "Stop sharing", exact: true });
+  const choose = async (button, choice) => {
+    await page.evaluate((source) => { window.__fixtureDisplayChoice = source; }, choice);
+    await button.click();
+    await page.waitForFunction(() => window.__fixtureDisplayChoice === undefined);
+    await rendered(page);
+  };
+  const outgoing = () => page.evaluate(() => {
+    const [, , video, audio] = window.__fixturePeers.at(-1).getTransceivers();
+    const displays = window.__fixtureDisplays;
+    return {
+      video: displays.findIndex((stream) => stream.getVideoTracks()[0] === video.sender.track),
+      audio: displays.findIndex((stream) => stream.getAudioTracks().includes(audio.sender.track)),
+      live: displays.map((stream) => stream.getTracks().filter((track) => track.readyState === "live").length),
+    };
+  });
+  await page.evaluate(() => { window.__fixtureDisplays = []; });
+  assert.equal(await change.isVisible(), false, "Change screen is only available during a share");
+  await choose(share, "monitor");
+  await inViewport(change, "Change screen");
+  await inViewport(stop, "Stop sharing");
+  await inViewport(page.getByRole("button", { name: "End call", exact: true }), "End call during screen sharing");
+  assert.deepEqual(await outgoing(), { video: 0, audio: 0, live: [2] }, "Monitor shares both video and audio");
+  await capture(page, name);
+  await choose(change, "window");
+  const windowOnly = { video: 1, audio: -1, live: [0, 1] };
+  assert.deepEqual(await outgoing(), windowOnly, "Switching to a window releases the monitor and its audio");
+  await choose(change, "cancel");
+  assert.deepEqual(await outgoing(), windowOnly, "Cancelling keeps the window share live");
+  await stop.click();
+  await share.waitFor();
+  assert.deepEqual(await outgoing(), { video: -1, audio: -1, live: [0, 0] }, "Stop releases all display tracks");
+  assert.equal(await change.isVisible(), false, "Change screen disappears when sharing ends");
 }
 async function nativeDialogFocus(page, title) {
   const dialog = page.getByRole("dialog", { name: title, exact: true });
@@ -768,6 +834,7 @@ try {
       await page.getByRole("dialog").waitFor({ state: "hidden" });
       await inViewport(page.getByRole("button", { name: "Unmute", exact: true }), "Muted call survives a theme change");
       await capture(page, `onyx-call-${suffix}`);
+      await checkScreenChange(page, `change-screen-${suffix}`);
       if (compact) {
         await trigger.focus();
         await page.keyboard.press("Enter");
@@ -847,6 +914,7 @@ try {
         await page.getByRole("button", { name: "Mute", exact: true }).click();
         await page.getByRole("button", { name: "Unmute", exact: true }).waitFor();
         await capture(page, "game-overlay");
+        await checkScreenChange(page, "game-overlay-sharing");
         await page.keyboard.press("Escape");
         await pinned(false);
         await page.setViewportSize(viewport);

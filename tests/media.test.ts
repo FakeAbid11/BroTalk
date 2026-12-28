@@ -84,6 +84,8 @@ function fakeLiveKit(connectWait: Promise<void> = Promise.resolve()) {
     connected = false;
     failNextPublish = false;
     failNextCameraPublish = false;
+    failScreenAudio = false;
+    displays: MediaStreamTrack[] = [];
     cameras: MediaStreamTrack[] = [];
     published: Audio[] = [];
     attempts: Array<{ enabled: boolean; sdkMuted: boolean; prepared: boolean }> = [];
@@ -93,6 +95,13 @@ function fakeLiveKit(connectWait: Promise<void> = Promise.resolve()) {
         if (options.source === "camera") {
           if (this.failNextCameraPublish) { this.failNextCameraPublish = false; throw new Error("Publishing camera failed"); }
           this.cameras.push(value as MediaStreamTrack);
+          return {};
+        }
+        if (options.source === "screen" || options.source === "screen-audio") {
+          const display = value as MediaStreamTrack;
+          if (options.source === "screen-audio" && this.failScreenAudio) throw new Error("Screen audio failed");
+          assert.ok(!this.displays.some((item) => item.kind === display.kind), "duplicate display publication");
+          this.displays.push(display);
           return {};
         }
         if (options.source !== "microphone") return {};
@@ -105,6 +114,7 @@ function fakeLiveKit(connectWait: Promise<void> = Promise.resolve()) {
         return { track: audio, source: "microphone" };
       },
       unpublishTrack: async (value: Audio | MediaStreamTrack) => {
+        this.displays = this.displays.filter((display) => display !== value);
         this.published = this.published.filter((audio) => audio !== value && audio.mediaStreamTrack !== value);
         this.cameras = this.cameras.filter((camera) => camera !== value);
       },
@@ -515,8 +525,80 @@ test("a failed screen-share announcement releases both screen and audio capture"
   media.stop();
 });
 
+test("changing a LiveKit share keeps the call active, removes old audio and ignores stale end events", async (t) => {
+  const fake = fakeLiveKit(), announced: boolean[] = [];
+  const first = track("video"), audio = track("audio"), second = track("video");
+  let selection = stream(first, audio), state!: MediaState;
+  t.mock.method(devices, "getUserMedia", async () => stream(track("audio")));
+  t.mock.method(devices, "getDisplayMedia", async () => selection);
+  t.mock.method(globalThis, "fetch", async (_url: string | URL | Request, init?: RequestInit) => {
+    const request = JSON.parse(init!.body as string);
+    if (request.action === "call_media") announced.push(request.body.sharing);
+    return Response.json({ url: "wss://example.invalid", token: "test" });
+  });
+  const media = new CallMedia({ ...call, transport: "livekit" }, "me", (next) => { state = next; }, async () => fake.sdk);
+  try {
+    await media.start();
+    await media.share("1080p", 30);
+    const room = fake.rooms[0];
+    assert.deepEqual(room.displays, [first, audio]);
+    const ended = first.onended;
+    selection = stream(second);
+    await media.changeScreen("720p", 60);
+    ended?.call(first, new Event("ended"));
+    assert.equal(first.readyState, "ended");
+    assert.equal(audio.readyState, "ended");
+    assert.equal(second.readyState, "live");
+    assert.deepEqual(room.displays, [second]);
+    assert.equal(state.sharing, true);
+    assert.deepEqual(announced, [true]);
+
+    const third = track("video"), nextAudio = track("audio");
+    selection = stream(third, nextAudio);
+    room.failScreenAudio = true;
+    await assert.rejects(media.changeScreen("1080p", 30), /Screen audio failed/);
+    assert.equal(state.sharing, false);
+    assert.deepEqual(announced, [true, false]);
+    assert.deepEqual(room.displays, []);
+    for (const item of [second, third, nextAudio]) assert.equal(item.readyState, "ended");
+    assert.equal(room.published.length, 1, "microphone remains connected");
+  } finally { media.stop(); }
+});
+
+test("cancelling keeps the old share and a late choice cannot restart a stopped share", async (t) => {
+  const fake = fakeLiveKit(), choice = pending(), first = track("video"), late = track("video");
+  let state!: MediaState, attempt = 0;
+  t.mock.method(devices, "getUserMedia", async () => stream(track("audio")));
+  t.mock.method(devices, "getDisplayMedia", async () => {
+    attempt++;
+    if (attempt === 1) return stream(first);
+    if (attempt === 2) throw new DOMException("Cancelled", "AbortError");
+    return choice.promise;
+  });
+  t.mock.method(globalThis, "fetch", async () => Response.json({ url: "wss://example.invalid", token: "test" }));
+  const media = new CallMedia({ ...call, transport: "livekit" }, "me", (next) => { state = next; }, async () => fake.sdk);
+  try {
+    await media.start();
+    await media.share("Auto", 30);
+    await media.changeScreen("Auto", 30);
+    assert.equal(first.readyState, "live");
+    assert.equal(state.sharing, true);
+    const changing = media.changeScreen("Auto", 30);
+    assert.equal(state.canShare, false);
+    await media.stopShare();
+    choice.resolve(stream(late));
+    await changing;
+    assert.equal(first.readyState, "ended");
+    assert.equal(late.readyState, "ended");
+    assert.equal(state.sharing, false);
+    assert.equal(state.canShare, true);
+    assert.deepEqual(fake.rooms[0].displays, []);
+  } finally { media.stop(); }
+});
+
 test("both call roles use negotiated senders and keep idle screen receivers out of the main video", async (t) => {
   class Peer {
+    connectionState = "connected";
     transceivers: RTCRtpTransceiver[] = [];
     precreatedAtOffer = -1;
     remoteDescription?: RTCSessionDescriptionInit;
@@ -529,6 +611,8 @@ test("both call roles use negotiated senders and keep idle screen receivers out 
         sender: {
           track: typeof value === "string" ? null : value,
           async replaceTrack(next: MediaStreamTrack | null) { this.track = next; },
+          getParameters() { return { encodings: [{}] }; },
+          async setParameters() {},
           setStreams() {},
         },
       } as unknown as RTCRtpTransceiver;
@@ -567,6 +651,8 @@ test("both call roles use negotiated senders and keep idle screen receivers out 
     else Reflect.deleteProperty(globalThis, "RTCPeerConnection");
   });
   let microphone: MediaStreamTrack, localCamera: MediaStreamTrack;
+  let display: Promise<MediaStream>;
+  t.mock.method(devices, "getDisplayMedia", () => display);
   t.mock.method(devices, "getUserMedia", async (constraints?: MediaStreamConstraints) =>
     stream(constraints?.video ? localCamera : microphone));
   let answerSent = () => {};
@@ -619,7 +705,24 @@ test("both call roles use negotiated senders and keep idle screen receivers out 
       assert.deepEqual(state.remote.getVideoTracks(), [camera]);
       await media.toggleMute();
       assert.equal(microphone.enabled, false, "direct mute must disable the outgoing microphone");
+      const monitor = track("video"), audio = track("audio"), windowTrack = track("video");
+      display = Promise.resolve(stream(monitor, audio));
+      await media.share("1080p", 30);
+      assert.equal(peer.transceivers[3].sender.track, audio);
+      display = Promise.resolve(stream(windowTrack));
+      await media.changeScreen("720p", 60);
+      assert.equal(peer.transceivers[2].sender.track, windowTrack);
+      assert.equal(peer.transceivers[3].sender.track, null);
+      assert.equal(monitor.readyState, "ended");
+      assert.equal(audio.readyState, "ended");
+      const choice = pending(), late = track("video");
+      display = choice.promise;
+      const changing = media.changeScreen("720p", 60);
       await media.update({ ...videoCall, transport: "livekit" });
+      choice.resolve(stream(late));
+      await assert.rejects(changing, /connection changed/);
+      assert.equal(late.readyState, "ended");
+      assert.deepEqual(fake.rooms[0].displays, [windowTrack]);
       assert.equal(microphone.enabled, false, "switching to fallback must preserve mute");
       assert.equal(state.muted, true);
       assert.deepEqual(fake.rooms[0].attempts, [{ enabled: false, sdkMuted: true, prepared: true }]);

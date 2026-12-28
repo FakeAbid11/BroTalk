@@ -1495,11 +1495,21 @@ main {
   font-size: 14px;
 }
 .sharing-label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 4px 12px;
   margin: 8px 0 0;
   color: var(--positive);
   font-size: 12px;
   line-height: 20px;
-  text-align: center;
+}
+.sharing-label .secondary {
+  min-height: 32px;
+  padding: 4px 10px;
+  color: var(--text);
+  font-size: 13px;
 }
 @media (max-width: 950px) {
   .app-shell {
