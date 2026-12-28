@@ -3,44 +3,40 @@ on: workflow_dispatch
 permissions:
   contents: read
 jobs:
-  migrate:
+  status:
     if: github.ref == 'refs/heads/codex/owner-setup-migration'
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    timeout-minutes: 4
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Verify the original v0.1.9 release and capture its public signer
+      - name: Read only the owner registration flag and LiveKit deployment status
         env:
-          GH_TOKEN: ${{ github.token }}
+          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          PGPASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+          LIVEKIT_API_KEY: ${{ secrets.LIVEKIT_API_KEY }}
+          LIVEKIT_API_SECRET: ${{ secrets.LIVEKIT_API_SECRET }}
+          LIVEKIT_URL: ${{ secrets.LIVEKIT_URL }}
         run: |
-          set -euo pipefail
-          gh release download v0.1.9 -p app-release.apk -D "$RUNNER_TEMP"
-          echo "6ccfa6624a89ef001477ca2c8d2dda50414ea9001f0d8c1348dd8e3eae586bb0  $RUNNER_TEMP/app-release.apk" | sha256sum -c -
-          apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
-          "$apksigner" verify --print-certs "$RUNNER_TEMP/app-release.apk" | tee "$RUNNER_TEMP/certs"
-          awk '/Signer.*certificate SHA-256 digest: / { print tolower($NF) }' "$RUNNER_TEMP/certs" | sort -u > "$RUNNER_TEMP/signer"
-          echo fda5a6f0abffc6a0d436a3d895d333b001a5c11026dda9badd6e187a82f7b98a | diff - "$RUNNER_TEMP/signer"
-      - name: Reprotect the existing private key and certificate
-        env:
-          OWNER_SETUP_CODE: ${{ secrets.OWNER_SETUP_CODE }}
-          ANDROID_SIGNING_PASSWORD: ${{ secrets.ANDROID_SIGNING_PASSWORD }}
-          ANDROID_SIGNING_ENCRYPTION_KEY: ${{ secrets.ANDROID_SIGNING_ENCRYPTION_KEY }}
-        run: |
-          set -euo pipefail
-          umask 077
-          trap 'rm -f "$RUNNER_TEMP/original.jks" "$RUNNER_TEMP/new.p12"' EXIT
-          : "${OWNER_SETUP_CODE:?}" "${ANDROID_SIGNING_PASSWORD:?}" "${ANDROID_SIGNING_ENCRYPTION_KEY:?}"
-          node scripts/signing.mjs decrypt ci/android-signing.enc.json "$RUNNER_TEMP/original.jks"
-          keytool -importkeystore -noprompt -srckeystore "$RUNNER_TEMP/original.jks" -srcstorepass:env OWNER_SETUP_CODE -srcalias brotalk -srckeypass:env OWNER_SETUP_CODE -destkeystore "$RUNNER_TEMP/new.p12" -deststoretype PKCS12 -deststorepass:env ANDROID_SIGNING_PASSWORD -destkeypass:env ANDROID_SIGNING_PASSWORD
-          keytool -exportcert -alias brotalk -keystore "$RUNNER_TEMP/new.p12" -storepass:env ANDROID_SIGNING_PASSWORD | sha256sum | cut -d' ' -f1 | diff - "$RUNNER_TEMP/signer"
-          OWNER_SETUP_CODE="$ANDROID_SIGNING_ENCRYPTION_KEY" node scripts/signing.mjs encrypt "$RUNNER_TEMP/new.p12" "$RUNNER_TEMP/android-signing.enc.json"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: migrated-encrypted-identity
-          path: |
-            ${{ runner.temp }}/android-signing.enc.json
-            ${{ runner.temp }}/signer
-          if-no-files-found: error
-          retention-days: 1
+          node --input-type=module <<'JS'
+          import {spawnSync} from 'node:child_process';
+          import {createHash} from 'node:crypto';
+          const env = process.env;
+          const ref = env.SUPABASE_PROJECT_REF;
+          if(!/^[a-z]{20}$/.test(ref)) throw Error("Unexpected project");
+          async function get(path) {
+            const res=await fetch('https://api.supabase.com/v1/projects/'+ref+'/'+path, {headers:{Authorization:'Bearer '+env.SUPABASE_ACCESS_TOKEN}});
+            if(!res.ok) throw Error('Management request failed '+res.status);
+            return res.json();
+          }
+          const metadata = await get("secrets");
+          for (const name of ['LIVEKIT_URL','LIVEKIT_API_KEY','LIVEKIT_API_SECRET']) {
+            const s=metadata.find(item=>item.name===name);
+            console.log(name, s?.digest ? (s.digest.toLowerCase()===createHash('sha256').update(env[name]).digest('hex')?'already current':'differs') : 'digest unavailable');
+          }
+          const config=(await get('config/database/pooler')).find(c=>c.database_type==='PRIMARY'&&c.connection_string);
+          const host=new URL(config.connection_string).hostname;
+          if(!/^[a-z0-9-]+\.pooler\.supabase\.com$/.test(host)) throw Error('Unexpected pooler');
+          const result=spawnSync('psql',['-XAtq','-v','ON_ERROR_STOP=1','-c','select exists(select 1 from private.owner)'],{encoding:'utf8',env:{PATH:env.PATH,PGHOST:host,PGUSER:'postgres.'+ref,PGPORT:'5432',PGDATABASE:'postgres',PGPASSWORD:env.PGPASSWORD,PGSSLMODE:'require',PGOPTIONS:'-c default_transaction_read_only=on',PGCONNECT_TIMEOUT:'20'}});
+          if(result.status!==0 || !/^[tf]$/.test(result.stdout.trim())) throw Error('Read-only owner status unavailable');
+          console.log('Owner registered:', result.stdout.trim()==='t');
+          JS
