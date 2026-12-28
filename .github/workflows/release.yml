@@ -11,10 +11,14 @@ on:
 permissions:
   contents: write
   actions: read
+concurrency:
+  group: publish-brotalk
+  cancel-in-progress: false
 jobs:
   release:
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    if: github.ref == 'refs/heads/main'
+    timeout-minutes: 15
     env:
       GH_TOKEN: ${{ github.token }}
       RUN_ID: ${{ inputs.run_id }}
@@ -41,9 +45,12 @@ jobs:
       - run: gh run download "$RUN_ID" --name brotalk-android --dir release
       - name: Match both installers and release notes to the stable tag
         run: node scripts/release-version.mjs "$TAG" release
-      - name: Generate checksums and publish
-        run: |
-          cd release
-          sha256sum *.exe *.apk > SHA256SUMS.txt
-          cd ..
-          gh release create "$TAG" release/*.exe release/*.apk release/SHA256SUMS.txt --target "$GITHUB_SHA" --title "BroTalk $TAG" --notes-file release-notes.txt
+      - name: Generate checksums
+        working-directory: release
+        run: sha256sum *.exe *.apk > SHA256SUMS.txt
+      - name: Verify private downloads, publish release and activate updates
+        run: node scripts/publish-updates.mjs
+        env:
+          WINDOWS_UPDATE_SIGNING_KEY: ${{ secrets.WINDOWS_UPDATE_SIGNING_KEY }}
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}

@@ -1,4 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod updates;
 use tauri::Manager;
 
 #[cfg(windows)]
@@ -35,6 +36,6 @@ fn load_session(app: tauri::AppHandle) -> Result<Option<String>,String> {
 }
 fn main() {
     tauri::Builder::default().plugin(tauri_plugin_notification::init()).plugin(tauri_plugin_opener::init())
-      .invoke_handler(tauri::generate_handler![save_session,load_session])
+      .invoke_handler(tauri::generate_handler![save_session,load_session,updates::stage_update,updates::install_update])
       .run(tauri::generate_context!()).expect("Could not start BroTalk");
 }

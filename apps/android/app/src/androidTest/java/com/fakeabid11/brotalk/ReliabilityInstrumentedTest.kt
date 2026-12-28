@@ -82,7 +82,7 @@ class ReliabilityInstrumentedTest {
             requests += action
             handler?.invoke(action, body) ?: when(action) {
                 "snapshot" -> snapshot()
-                "messages", "owner_users", "owner_invites" -> JSONArray()
+                "message_sync", "messages", "owner_users", "owner_invites" -> JSONArray()
                 "call_start" -> { assertTrue("Service must promote before network", promoted); call(body.text("id")).also {remote=it} }
                 "call_accept" -> {assertTrue("Accept must promote before network",promoted);JSONObject(remote!!.toString()).put("status","active").also {remote=it}}
                 "call_heartbeat" -> remote ?: call(status="ended")
@@ -120,6 +120,7 @@ class ReliabilityInstrumentedTest {
                 "id" to "message-$seconds", "sender" to sender,
                 "recipient" to if (sender == "friend") "actor" else "friend",
                 "body" to text, "created_at" to first.plusSeconds(seconds).toString(),
+                "revision" to thread.length() + 1, "sync_revision" to 4,
             ))
         }
         message("friend", 0, "Are you free for a call after dinner?")
@@ -135,7 +136,7 @@ class ReliabilityInstrumentedTest {
                         "id" to "second", "requester" to "nadia", "recipient" to "actor", "status" to "accepted",
                     ))
                 }
-                "messages" -> if (body.has("after")) JSONArray() else thread
+                "message_sync" -> if (body.has("after_revision")) JSONArray() else thread
                 else -> JSONObject()
             }
         }
@@ -156,6 +157,68 @@ class ReliabilityInstrumentedTest {
         compose.onNodeWithText("Cancel").performClick()
         assertFalse("Opening and dismissing the confirmation must not block a friend", "block" in requests)
         compose.onNodeWithContentDescription("Voice call").assertIsDisplayed()
+    }
+
+    @Test fun replyAndEditThenDeleteWithConfirmation() {
+        val original = obj(
+            "id" to "first", "sender" to "friend", "body" to "Which day?",
+            "created_at" to "2026-12-27T18:10:00Z", "revision" to 1, "sync_revision" to 1,
+        )
+        var answer = JSONObject()
+        handler = { action, body ->
+            when (action) {
+                "snapshot" -> snapshot()
+                "message_sync" -> if (body.has("after_revision")) JSONArray() else JSONArray().put(original)
+                "send" -> {
+                    assertEquals("first", body.getString("reply_to"))
+                    answer = obj(
+                        "id" to body.getString("id"), "sender" to "actor", "body" to body.getString("body"),
+                        "reply_to" to "first", "reply" to original,
+                        "created_at" to "2026-12-27T18:10:20Z", "revision" to 2,
+                    )
+                    answer
+                }
+                "message_edit", "message_delete" -> {
+                    assertEquals("friend", body.getString("peer"))
+                    assertEquals(answer.getString("id"), body.getString("id"))
+                    assertEquals(answer.getInt("revision"), body.getInt("revision"))
+                    answer = JSONObject(answer.toString()).apply {
+                        if (action == "message_edit") {
+                            put("revision", 3).put("edited_at", "now").put("body", body.getString("body"))
+                        } else {
+                            put("revision", 4).put("deleted_at", "now").put("body", "Message deleted")
+                        }
+                    }
+                    answer
+                }
+                else -> JSONObject()
+            }
+        }
+        launch(peer = true)
+        compose.waitUntil(8_000) { compose.onAllNodesWithText("Which day?").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Which day?").performTouchInput { longClick() }
+        compose.onNodeWithText("Edit").assertDoesNotExist()
+        compose.onNodeWithText("Delete").assertDoesNotExist()
+        compose.onNodeWithText("Reply").performClick()
+        compose.onNodeWithContentDescription("Cancel reply").assertIsDisplayed()
+        compose.onNode(hasSetTextAction()).performTextReplacement("Monday")
+        compose.onNodeWithContentDescription("Send message").performClick()
+        compose.waitUntil(8_000) { compose.onAllNodesWithText("Monday").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNode(hasSetTextAction()).performTextReplacement("My draft")
+        compose.onNodeWithText("Monday").performClick()
+        compose.onNodeWithText("Edit").performClick()
+        compose.onNode(hasSetTextAction() and hasAnyAncestor(isDialog())).performTextReplacement("Tuesday")
+        compose.onNodeWithText("Save").performClick()
+        compose.onNodeWithText("Edited").assertExists()
+        compose.onNodeWithText("My draft").assertExists()
+        compose.onNodeWithText("Tuesday").performClick()
+        compose.onNodeWithText("Delete").performClick()
+        compose.onNodeWithText("Delete message?").assertIsDisplayed()
+        assertFalse("message_delete" in requests)
+        compose.onNodeWithText("Delete").performClick()
+        compose.onNodeWithText("Message deleted").assertExists()
+        compose.onNodeWithText("Tuesday").assertDoesNotExist()
+        compose.onNodeWithText("My draft").assertExists()
     }
 
     @Test fun realServicePromotesBeforeNetworkKeepsRingingClosedAndSurvivesRecreation() {
@@ -347,7 +410,7 @@ class ReliabilityInstrumentedTest {
                     JSONObject()
                 }
                 "snapshot" -> snapshot()
-                "messages" -> JSONArray()
+                "message_sync", "messages" -> JSONArray()
                 else -> JSONObject()
             }
         }
@@ -440,7 +503,7 @@ class ReliabilityInstrumentedTest {
             "call_accept" -> {answer.await();returned.incrementAndGet();call(id,"active").put("caller","friend").put("callee","actor")}
             "call_end" -> {ended+=body.text("id");JSONObject()}
             "snapshot" -> snapshot()
-            "messages" -> JSONArray()
+            "message_sync", "messages" -> JSONArray()
             else -> JSONObject()
         }}
         scenario=ActivityScenario.launch(Intent(context,MainActivity::class.java))
@@ -532,7 +595,7 @@ class ReliabilityInstrumentedTest {
     @Test fun transientReadFailureRetriesWithoutScrolling() {
         val attempts=AtomicInteger()
         handler={action,body->when(action){
-            "messages" -> if(body.has("after"))JSONArray() else JSONArray().put(obj("id" to "incoming","sender" to "friend","recipient" to "actor","body" to "Read me","created_at" to Instant.now().toString()))
+            "message_sync" -> if(body.has("after_revision"))JSONArray() else JSONArray().put(obj("id" to "incoming","revision" to 1,"sync_revision" to 1,"sender" to "friend","recipient" to "actor","body" to "Read me","created_at" to Instant.now().toString()))
             "read" -> {assertEquals("incoming",body.text("message_id"));if(attempts.incrementAndGet()==1)throw IllegalStateException("offline");JSONObject()}
             "snapshot" -> snapshot()
             else -> JSONObject()
@@ -587,7 +650,7 @@ class ReliabilityInstrumentedTest {
         val showMessages=CompletableDeferred<Unit>()
         val reads=AtomicInteger()
         handler={action,body->when(action){
-            "messages" -> {showMessages.await();if(body.has("after"))JSONArray()else JSONArray().put(obj("id" to "visible","sender" to "friend","body" to "Visible on return","created_at" to Instant.now().toString()))}
+            "message_sync" -> {showMessages.await();if(body.has("after_revision"))JSONArray()else JSONArray().put(obj("id" to "visible","revision" to 1,"sync_revision" to 1,"sender" to "friend","body" to "Visible on return","created_at" to Instant.now().toString()))}
             "read" -> {reads.incrementAndGet();JSONObject()}
             "snapshot" -> snapshot()
             else -> JSONObject()

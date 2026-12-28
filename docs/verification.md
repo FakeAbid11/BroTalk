@@ -1,5 +1,11 @@
 # Verification record
 
+## v0.1.11
+
+Verify replies, edited markers, deletion and quote refresh across two devices, including reconnecting after an older message changed. Confirm that a second account cannot change the first account’s messages. GitHub Actions runs database, client state, Windows interface and Android emulator checks. Release publication verifies the private downloads and GitHub digests.
+
+Physical checks still needed include a later signed update from this version, cancellation of the Android installer, resuming from the unknown-source permission screen, and postponement during a real call. Check the Windows installer on a real machine. The detached signature is separate from Windows Authenticode.
+
 ## v0.1.10
 
 Android version code 12 must use the same certificate as the published v0.1.9 APK. The signing job checks the saved identity. Both the build and release jobs verify the APK signature, package, version and certificate. The Windows installer must report 0.1.10.

@@ -30,12 +30,16 @@ import {
   SlidersHorizontal,
   Ellipsis,
   AudioLines,
+  Reply,
+  Pencil,
+  Trash2,
 } from "lucide-react";
 import { version } from "../../../package.json";
 import { isTauri } from "@tauri-apps/api/core";
 import {
   activeCall,
   otherParty,
+  previewOf,
   type Call,
   type Message,
   type Profile,
@@ -55,6 +59,7 @@ import {
 } from "./api";
 import { CallMedia, type MediaState } from "./media";
 import { Conversations } from "./conversations";
+import { useUpdates } from "./use-updates";
 import { acceptOwnedCall, endCallRemotely, newerCall, reconcileCalls, OwnedCalls } from "./call-lifecycle";
 
 function BrandMark({ size = 40 }: { size?: number }) {
@@ -174,6 +179,61 @@ function DialogError({ message }: { message: string }) {
     if (message) alert.current?.scrollIntoView({ block: "nearest" });
   }, [message]);
   return message ? <p ref={alert} role="alert" className="form-error">{message}</p> : null;
+}
+type MessageAction = { kind: "edit" | "delete"; id: string; revision: number };
+function MessageDialog({ action, message, onClose, onSave }: {
+  action: MessageAction;
+  message?: Message;
+  onClose: () => void;
+  onSave: (text: string) => Promise<void>;
+}) {
+  const editing = action.kind === "edit";
+  const [body, setBody] = useState(message?.body ?? "");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const changed = message?.revision !== action.revision || !!message?.deleted_at;
+  const close = () => { if (!busy) onClose(); };
+  const disabled = busy || changed || (editing && (!body.trim() || body === message?.body));
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (disabled) return;
+    setBusy(true);
+    setError("");
+    try { await onSave(body); }
+    catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  }
+  return (
+    <Modal title={editing ? "Edit message" : "Delete message?"} onClose={close}>
+      <DialogError message={changed ? "This message changed or was deleted. Close this window to see the latest conversation." : error} />
+      <form onSubmit={submit}>
+        {editing && !message?.deleted_at ? (
+          <label>
+            Message
+            <textarea autoFocus rows={4} value={body} maxLength={4000} disabled={busy} readOnly={changed}
+              onChange={(event) => setBody(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  event.currentTarget.form?.requestSubmit();
+                }
+              }} />
+          </label>
+        ) : !changed && (
+          <>
+            <p>This removes the message for both of you. You can’t undo this.</p>
+            <blockquote className="delete-preview">{message?.body}</blockquote>
+          </>
+        )}
+        <div className="message-dialog-actions">
+          <button type="button" className="secondary" disabled={busy} onClick={close}>Cancel</button>
+          <button className={editing ? "primary" : "destructive"} disabled={disabled}>
+            {editing ? (busy ? "Saving…" : "Save changes") : (busy ? "Deleting…" : "Delete for both")}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
 }
 function Auth({ onLogin }: { onLogin: () => void }) {
   const [mode, setMode] = useState("login"),
@@ -656,6 +716,8 @@ export default function App() {
     [snapshot, setSnapshot] = useState<Snapshot | null>(null),
     [selected, updateSelected] = useState<string | null>(null),
     [messages, setMessages] = useState<Message[]>([]),
+    [replyId, setReplyId] = useState<string>(),
+    [messageAction, setMessageAction] = useState<MessageAction>(),
     [text, setText] = useState(""),
     [error, setError] = useState(""),
     [modal, updateModal] = useState(""),
@@ -672,6 +734,7 @@ export default function App() {
     [more, setMore] = useState(true),
     [connection, setConnection] = useState("Connecting");
   const bottom = useRef<HTMLDivElement>(null), list = useRef<HTMLDivElement>(null),
+    composer = useRef<HTMLInputElement>(null),
     selectedRef = useRef(selected), snapshotRef = useRef(snapshot), modalRef = useRef(modal),
     lastTyping = useRef(0), fetching = useRef<number | null>(null),
     lastCalls = useRef(new Set<string>()), endedCalls = useRef(new Set<string>()),
@@ -688,11 +751,14 @@ export default function App() {
   const me = snapshot?.me, peer = snapshot?.people.find((person) => person.id === selected),
     call = (snapshot ? activeCall(snapshot.calls.filter((item) => !endedCalls.current.has(item.id) && ownedCalls.current.visible(snapshot.me.id, item))) : undefined) ||
       (pendingCall && !endedCalls.current.has(pendingCall.id) ? pendingCall : undefined);
+  const replyingTo = replyId ? messages.find((m) => m.id === replyId) : undefined;
+  const updates = useUpdates(signedIn && !!me, !!call);
   function setModal(value: string) {
     dialogRevision.current++;
     lookupRevision.current++;
     modalRef.current = value;
     updateModal(value);
+    if (value !== "message") setMessageAction(undefined);
     setDialogError("");
     setFriendQuery("");
     setLookup(null);
@@ -702,7 +768,8 @@ export default function App() {
   function display(account: string, peer: string) {
     if (currentSession()?.user.id !== account || selectedRef.current !== peer) return;
     const conversation = conversations.current.get(account, peer);
-    setMessages([...conversation.messages]);
+    setMessages(conversations.current.visible(account, peer));
+    setReplyId(conversation.replyId);
     setText(conversation.draft);
     setMore(conversation.more);
   }
@@ -713,7 +780,7 @@ export default function App() {
     followBottom.current = true;
     const account = currentSession()?.user.id;
     if (value && account) display(account, value);
-    else { setMessages([]); setText(""); setMore(true); }
+    else { setMessages([]); setReplyId(undefined); setText(""); setMore(true); }
   }
   function resetAccount() {
     selectionRevision.current++;
@@ -815,7 +882,7 @@ export default function App() {
         if (!isSessionCurrent(owner)) return;
         if (payload.table === "messages") {
           const message = payload.new as Message;
-          if (message.recipient === currentSession()?.user.id &&
+          if (payload.eventType === "INSERT" && message.recipient === currentSession()?.user.id &&
             (message.sender !== selectedRef.current || !document.hasFocus() || document.visibilityState !== "visible"))
             void notify("New message", "A friend sent you a message.", owner);
           catchUp.current();
@@ -849,14 +916,13 @@ export default function App() {
       let delay = 2000;
       try {
         const conversation = conversations.current.get(account, peer);
-        const initial = !conversation.initialized;
-        const cursor = conversation.cursor;
-        const data = await request<Message[]>("messages", { peer,
-          ...(cursor ? { after: cursor.created_at, after_id: cursor.id } : {}),
+        const initial = conversation.syncRevision === undefined;
+        const data = await request<Message[]>("message_sync", { peer,
+          after_revision: conversation.syncRevision,
         }, { timeoutMs: 5000, signal: abort.signal });
         if (stopped || !isSessionCurrent(owner)) return;
         conversations.current.confirmed(account, peer, data, initial);
-        display(account, peer);
+        if (initial || data.length) display(account, peer);
         failures = 0;
         if (!initial && data.length === 50) delay = 250;
       } catch (e) {
@@ -887,7 +953,7 @@ export default function App() {
     const resize = new ResizeObserver(follow);
     resize.observe(container);
     return () => resize.disconnect();
-  }, [selected, messages.at(-1)?.id, call?.id, call?.status, callEnded]);
+  }, [selected, messages, call?.id, call?.status, callEnded]);
   useEffect(() => {
     const owner = sessionRevision(), account = currentSession()?.user.id, peer = selected;
     if (!account || !peer) return;
@@ -896,7 +962,7 @@ export default function App() {
       const container = list.current;
       if (stopped || running || !container || modalRef.current || !document.hasFocus() || document.visibilityState !== "visible") return;
       const viewport = container.getBoundingClientRect();
-      const incoming = messages.filter((message) => message.sender === peer && !message.pending && !message.failed);
+      const incoming = messages.filter((message) => message.sender === peer && !message.pending && !message.failed && !message.deleted_at);
       const last = incoming.filter((message) => {
         const element = container.querySelector<HTMLElement>(`[data-message-id="${message.id}"]`);
         if (!element) return false;
@@ -1003,17 +1069,44 @@ export default function App() {
       if (!endedCalls.current.has(id)) { endCall(id); setError((e as Error).message); }
     }
   }
+  function reply(id?: string) {
+    if (!me || !selected) return;
+    conversations.current.reply(me.id, selected, id);
+    setReplyId(id);
+    composer.current?.focus();
+  }
+  function beginAction(kind: MessageAction["kind"], message: Message) {
+    if (!message.revision || message.sender !== me?.id || message.deleted_at) return;
+    setMessageAction({ kind, id: message.id, revision: message.revision });
+    setModal("message");
+  }
+  async function saveMessage(body: string) {
+    if (!me || !selected || !messageAction) return;
+    const owner = sessionRevision(), generation = dialogRevision.current;
+    const { id, kind, revision } = messageAction;
+    try {
+      const saved = await api<Message>(kind === "edit" ? "message_edit" : "message_delete",
+        { id, peer: selected, revision, ...(kind === "edit" ? { body } : {}) });
+      if (!isSessionCurrent(owner)) return;
+      conversations.current.merge(me.id, selected, [saved]);
+      display(me.id, selected);
+      if (dialogRevision.current === generation) setModal("");
+    } catch (error) {
+      if (isSessionCurrent(owner) && selectedRef.current === selected) catchUp.current();
+      throw error;
+    }
+  }
   async function send(e: FormEvent) {
     e.preventDefault();
-    if (!selected || !text.trim() || !me) return;
-    const optimistic: Message = { id: crypto.randomUUID(), sender: me.id, recipient: selected,
-      body: text, created_at: new Date().toISOString(), pending: true };
+    if (!selected || !text.trim() || !me || (replyId && (!replyingTo || replyingTo.deleted_at))) return;
+    const conversation = conversations.current.get(me.id, selected);
+    const optimistic: Message = { id: conversation.restoredDraftId ?? crypto.randomUUID(), sender: me.id, recipient: selected,
+      body: text, created_at: new Date().toISOString(), pending: true,
+      reply_to: replyId, reply: replyingTo && previewOf(replyingTo) };
     conversations.current.draft(me.id, selected, "");
-    const draftRevision = conversations.current.get(me.id, selected).draftRevision;
-    conversations.current.merge(me.id, selected, [optimistic]);
+    conversations.current.reply(me.id, selected);
     followBottom.current = true;
-    display(me.id, selected);
-    await deliver(optimistic, draftRevision);
+    await deliver(optimistic, conversation.draftRevision);
   }
   async function deliver(message: Message, draftRevision?: number) {
     const owner = sessionRevision(), account = currentSession()?.user.id;
@@ -1021,7 +1114,7 @@ export default function App() {
     conversations.current.merge(account, message.recipient, [{ ...message, pending: true, failed: false }]);
     display(account, message.recipient);
     try {
-      const saved = await api<Message>("send", { id: message.id, peer: message.recipient, body: message.body });
+      const saved = await api<Message>("send", { id: message.id, peer: message.recipient, body: message.body, reply_to: message.reply_to });
       if (!isSessionCurrent(owner)) return;
       conversations.current.merge(account, message.recipient, [saved]);
     } catch (e) {
@@ -1034,15 +1127,14 @@ export default function App() {
   async function loadEarlier() {
     const account = currentSession()?.user.id, peer = selectedRef.current, owner = sessionRevision(), generation = selectionRevision.current;
     if (!account || !peer || loadingHistory.current) return;
-    const first = conversations.current.get(account, peer).messages.find((message) => !message.pending && !message.failed);
+    const first = conversations.current.get(account, peer).oldestPageRow;
     if (!first) return;
     loadingHistory.current = true;
     const beforeHeight = list.current?.scrollHeight || 0, beforeTop = list.current?.scrollTop || 0;
     try {
       const older = await api<Message[]>("messages", { peer, before: first.created_at, before_id: first.id });
       if (!isSessionCurrent(owner) || selectionRevision.current !== generation) return;
-      conversations.current.merge(account, peer, older);
-      conversations.current.get(account, peer).more = older.length === 50;
+      conversations.current.history(account, peer, older);
       followBottom.current = false;
       display(account, peer);
       requestAnimationFrame(() => { if (selectionRevision.current === generation && list.current) list.current.scrollTop = beforeTop + list.current.scrollHeight - beforeHeight; });
@@ -1177,6 +1269,15 @@ export default function App() {
             <p className="sidebar-hint">No conversations yet</p>
           )}
         </div>
+        {updates?.available && !updates.dismissed && (
+          <section className="update-notice" aria-label="Application update">
+            <strong role="status">BroTalk {updates.available} is ready</strong>
+            <div>
+              <button className="secondary" onClick={() => setModal("settings")}>Review</button>
+              <button onClick={updates.dismiss}>Later</button>
+            </div>
+          </section>
+        )}
         <div className="self">
           <Avatar name={me?.username || "?"} small />
           <div>
@@ -1334,7 +1435,17 @@ export default function App() {
                             <time dateTime={m.created_at}>{time}</time>
                           </div>
                         )}
-                        <p title={grouped ? time : undefined}>{m.body}</p>
+                        {!m.deleted_at && m.reply && (
+                          <div className="message-quote">
+                            <Reply size={14} aria-hidden="true" />
+                            <strong>{m.reply.sender === me?.id ? "You" : peer.username}</strong>
+                            <span>{m.reply.deleted_at ? "Message deleted" : m.reply.body}</span>
+                          </div>
+                        )}
+                        <p title={grouped ? time : undefined}>
+                          {m.deleted_at ? <em className="muted">Message deleted</em> : m.body}
+                          {!m.deleted_at && m.edited_at && <small className="edited"> edited</small>}
+                        </p>
                         {m.pending && <span className="muted" role="status">Sending…</span>}
                         {m.failed && (
                           <button className="retry" onClick={() => void deliver(m)}>
@@ -1342,14 +1453,38 @@ export default function App() {
                           </button>
                         )}
                       </div>
+                      {!m.pending && !m.failed && !m.deleted_at && !!m.revision && (
+                        <div className="message-actions" role="group" aria-label="Message actions">
+                          <IconButton title="Reply" onClick={() => reply(m.id)}><Reply size={16} /></IconButton>
+                          {m.sender === me?.id && (
+                            <>
+                              <IconButton title="Edit message" onClick={() => beginAction("edit", m)}><Pencil size={15} /></IconButton>
+                              <IconButton title="Delete message" onClick={() => beginAction("delete", m)}><Trash2 size={16} /></IconButton>
+                            </>
+                          )}
+                        </div>
+                      )}
                     </article>
                   </Fragment>
                 );
               })}
               <div ref={bottom} />
             </div>
+            {replyId && (
+              <div className="reply-context" role="status">
+                <Reply size={16} aria-hidden="true" />
+                <div>
+                  <strong>{!replyingTo || replyingTo.deleted_at ? "Original message deleted" :
+                    replyingTo.sender === me?.id ? "Replying to yourself" : `Replying to ${peer.username}`}</strong>
+                  <span>{!replyingTo || replyingTo.deleted_at ? "Cancel the reply to send your draft." : replyingTo.body}</span>
+                </div>
+                <IconButton title="Cancel reply" onClick={() => reply()}><X size={17} /></IconButton>
+              </div>
+            )}
             <form className="composer" onSubmit={send}>
               <input
+                ref={composer}
+                onKeyDown={(event) => { if (replyId && event.key === "Escape") reply(); }}
                 aria-label={`Message ${peer.username}`}
                 placeholder={`Message ${peer.username}`}
                 value={text}
@@ -1363,7 +1498,7 @@ export default function App() {
                   }
                 }}
               />
-              <button aria-label="Send message" disabled={!text.trim()}>
+              <button aria-label="Send message" disabled={!text.trim() || !!replyId && (!replyingTo || !!replyingTo.deleted_at)}>
                 <Send size={20} />
               </button>
             </form>
@@ -1473,6 +1608,10 @@ export default function App() {
           </div>
         )}
       </main>
+      {modal === "message" && messageAction && (
+        <MessageDialog action={messageAction} message={messages.find((m) => m.id === messageAction.id)}
+          onClose={() => setModal("")} onSave={saveMessage} />
+      )}
       {modal === "add" && (
         <Modal title="Add a friend" onClose={() => setModal("")}>
           <DialogError message={dialogError} />
@@ -1527,6 +1666,16 @@ export default function App() {
       {modal === "settings" && (
         <Modal title="Settings" onClose={() => setModal("")}>
           <DialogError message={dialogError} />
+          {updates && <>
+            <h3>Automatic updates</h3>
+            <p role="status">{updates.status}</p>
+            <div className="update-actions">
+              {updates.available && <button className="primary" onClick={updates.install}>Install and exit</button>}
+              <button className="secondary" onClick={updates.retry} disabled={updates.disabled}>
+                {updates.failed ? "Retry update" : "Check for updates"}
+              </button>
+            </div>
+          </>}
           <h3>Notifications</h3>
           <p>
             Receive desktop alerts for messages and calls while BroTalk is running

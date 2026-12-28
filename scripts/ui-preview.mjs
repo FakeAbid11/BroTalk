@@ -138,19 +138,39 @@ async function openFixture(viewport, mode = "friends") {
         return;
       }
       if (fixture.failures.has(action)) return fulfill({ error: fixture.failures.get(action) }, 503);
-      if (action === "messages") {
-        let rows = [...(fixture.threads.get(body.peer) || [])].sort(order);
-        if (body.after) rows = rows.filter((item) => order(item, { created_at: body.after, id: body.after_id }) > 0).slice(0, 50);
-        else if (body.before) rows = rows.filter((item) => order(item, { created_at: body.before, id: body.before_id }) < 0).slice(-50);
-        else rows = rows.slice(-50);
-        return fulfill(rows);
-      }
-      if (action === "send") {
+      if (["messages", "message_sync", "send", "message_edit", "message_delete"].includes(action)) {
         const rows = fixture.threads.get(body.peer) || [];
-        const message = rows.find((item) => item.id === body.id) || { id: body.id, sender: me, recipient: body.peer, body: body.body, created_at: new Date().toISOString() };
-        if (!rows.some((item) => item.id === message.id)) rows.push(message);
-        fixture.threads.set(body.peer, rows);
-        return fulfill(message);
+        let revision = Math.max(0, ...rows.map((row) => row.revision || 0));
+        for (const row of rows) row.revision ??= ++revision;
+        const render = (row) => {
+          const quoted = rows.find((source) => source.id === row.reply_to);
+          return { ...row, reply: quoted ? { id: quoted.id, sender: quoted.sender,
+            body: quoted.body.slice(0, 160), deleted_at: quoted.deleted_at, revision: quoted.revision } : null };
+        };
+        if (action === "messages")
+          return fulfill(rows.filter((item) => order(item, { created_at: body.before, id: body.before_id }) < 0)
+            .sort(order).slice(-50).map(render));
+        if (action === "message_sync") {
+          if (body.after_revision === undefined)
+            return fulfill([...rows].sort(order).slice(-50).map((row) => ({ ...render(row), sync_revision: revision })));
+          return fulfill(rows.filter((row) => row.revision > body.after_revision)
+            .sort((a, b) => a.revision - b.revision).slice(0, 50).map(render));
+        }
+        const existing = rows.find((item) => item.id === body.id);
+        if (action === "send") {
+          if (existing) return fulfill(render(existing));
+          const message = { id: body.id, sender: me, recipient: body.peer, body: body.body,
+            reply_to: body.reply_to, created_at: new Date().toISOString(), revision: ++revision };
+          rows.push(message);
+          fixture.threads.set(body.peer, rows);
+          return fulfill(render(message));
+        }
+        if (!existing || existing.sender !== me || existing.deleted_at || existing.revision !== body.revision)
+          return fulfill({ error: "Message changed or unavailable" }, 400);
+        existing.revision = ++revision;
+        existing.body = action === "message_edit" ? body.body : "Message deleted";
+        existing[action === "message_edit" ? "edited_at" : "deleted_at"] = new Date().toISOString();
+        return fulfill(render(existing));
       }
       if (action === "lookup") return fulfill(people.find((person) => person.username.toLowerCase() === body.username.toLowerCase()) || null);
       if (action === "password") return fulfill({ error: "Current password incorrect" }, 400);
@@ -493,6 +513,47 @@ try {
       await keyboardFocus(page, 'input[aria-label="Message Nadia"]');
       await inViewport(page.locator(".composer"), "Message composer");
       await capture(page, `conversation-${suffix}`);
+      const own = page.locator(`[data-message-id="${groupedMessages.at(-1).id}"]`);
+      const received = page.locator(`[data-message-id="${groupedMessages[3].id}"]`);
+      const composer = page.getByRole("textbox", { name: "Message Nadia", exact: true });
+      const messageAction = async (row, name) => {
+        const button = row.getByRole("button", { name, exact: true });
+        await button.focus();
+        await page.keyboard.press("Enter");
+      };
+      assert.equal(await received.getByRole("button").count(), 1, "Incoming messages only offer Reply");
+      await messageAction(received, "Reply");
+      await page.locator(".reply-context").getByText("Replying to Nadia").waitFor();
+      await composer.press("Escape");
+      await page.locator(".reply-context").waitFor({ state: "hidden" });
+      await messageAction(own, "Reply");
+      await composer.fill("I’m ready now");
+      await capture(page, `message-reply-${suffix}`);
+      await composer.press("Enter");
+      await page.locator(".message-quote").getByText(groupedMessages.at(-1).body, { exact: true }).waitFor();
+      await eventually(() => fixture.requests.some(({ action, body }) =>
+        action === "send" && body.reply_to === groupedMessages.at(-1).id), "Reply targets the selected message ID");
+      await composer.fill("Keep my unsent draft");
+      await messageAction(own, "Edit message");
+      const editDialog = page.getByRole("dialog", { name: "Edit message", exact: true });
+      await editDialog.getByRole("textbox").fill("Found my headphones");
+      await editDialog.getByRole("button", { name: "Save changes" }).click();
+      await editDialog.waitFor({ state: "hidden" });
+      await own.locator(".edited").waitFor();
+      await page.locator(".message-quote").getByText("Found my headphones").waitFor();
+      assert.equal(await composer.inputValue(), "Keep my unsent draft");
+      await messageAction(own, "Delete message");
+      const deletion = page.getByRole("dialog", { name: "Delete message?", exact: true });
+      await deletion.getByRole("button", { name: "Cancel" }).click();
+      assert.equal(fixture.requests.some((item) => item.action === "message_delete"), false);
+      await messageAction(own, "Delete message");
+      await capture(page, `message-delete-${suffix}`);
+      await deletion.getByRole("button", { name: "Delete for both" }).click();
+      await deletion.waitFor({ state: "hidden" });
+      await own.getByText("Message deleted").waitFor();
+      await page.locator(".message-quote").getByText("Message deleted").waitFor();
+      assert.equal(await own.getByRole("button").count(), 0, "Deleted messages have no actions");
+      assert.equal(await page.getByText("Found my headphones").count(), 0, "Deleted content disappears from replies");
       const options = page.getByRole("button", { name: "Conversation options" });
       const block = page.getByRole("button", { name: "Block friend" });
       assert.equal(await block.isVisible(), false, "Block is separated from call actions");
@@ -763,9 +824,10 @@ try {
       const earlier = await page.locator(".message-list").evaluate((element) => element.scrollTop + element.clientHeight < element.scrollHeight - 20);
       assert.equal(earlier, true, "Loading earlier messages preserves the reading position");
       // Establish an empty catch-up response before injecting an offline burst.
-      const beforeCatchup = fixture.replies.filter((item) => item.action === "messages" && item.body.peer === friend && item.body.after).length;
+      const isCatchup = (item) => item.action === "message_sync" && item.body.peer === friend && item.body.after_revision !== undefined;
+      const beforeCatchup = fixture.replies.filter(isCatchup).length;
       await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-      await eventually(() => fixture.replies.filter((item) => item.action === "messages" && item.body.peer === friend && item.body.after).length > beforeCatchup, "Catch-up cursor established before offline burst");
+      await eventually(() => fixture.replies.filter(isCatchup).length > beforeCatchup, "Catch-up cursor established before offline burst");
       // Prior viewports can take over a minute. Start beyond the last confirmed
       // send in this thread so the burst always follows the catch-up cursor.
       const latest = Math.max(...fixture.threads.get(friend).map((item) => Date.parse(item.created_at)));
@@ -778,7 +840,7 @@ try {
       await page.evaluate(() => window.dispatchEvent(new Event("focus")));
       await page.locator(`[data-message-id="${burst.at(-1).id}"]`).waitFor({ state: "attached", timeout: 10000 });
       assert.equal(await page.locator('.message p').filter({ hasText: /^Reconnected message / }).count(), 125, "Reconnect fetches all messages across more than two pages");
-      const catchups = fixture.replies.slice(catchupStart).filter((item) => item.action === "messages" && item.body.peer === friend && item.body.after && item.data.length);
+      const catchups = fixture.replies.slice(catchupStart).filter((item) => isCatchup(item) && item.data.length);
       assert.deepEqual(catchups.map((item) => item.data.length), [50, 50, 25], "Catch-up drains ascending 50-message pages");
       assert.equal(await composer().inputValue(), "Newer Nadia draft", "Catch-up preserves conversation draft");
       const readsWhileAbove = fixture.requests.filter((item) => item.action === "read").slice(readCount);
