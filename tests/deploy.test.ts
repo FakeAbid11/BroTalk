@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 
-function deployWithSecretsResponse(status: number, body: string | null) {
+function deployWithSecretsResponse(status: number, body: string | null, sync = false) {
   const script = new URL("../scripts/deploy.mjs", import.meta.url).href;
   // Exercise the deployment entry point without contacting services or running the CLI.
   const fixture = `
@@ -27,6 +27,11 @@ function deployWithSecretsResponse(status: number, body: string | null) {
         return Response.json({ disable_signup: true });
       if (path.endsWith("/secrets")) {
         assert.ok(commands.some(args => args[0] === "db" && args[1] === "push"));
+        const names = JSON.parse(options.body).map(item => item.name);
+        const expected = ["OWNER_SETUP_CODE"];
+        if (process.env.SYNC_SERVICE_SECRETS === "true")
+          expected.push("LIVEKIT_URL", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET", "FIREBASE_SERVICE_ACCOUNT_JSON");
+        assert.deepEqual(names, expected);
         secretsSaved = true;
         return new Response(${JSON.stringify(body)}, { status: ${status} });
       }
@@ -57,7 +62,8 @@ function deployWithSecretsResponse(status: number, body: string | null) {
       LIVEKIT_API_KEY: "test-key",
       LIVEKIT_API_SECRET: "test-secret",
       FIREBASE_SERVICE_ACCOUNT_JSON: "{}",
-      OWNER_SETUP_CODE: "test-owner-code",
+      OWNER_SETUP_CODE: "a".repeat(48),
+      SYNC_SERVICE_SECRETS: String(sync),
     },
   });
 }
@@ -76,4 +82,10 @@ test("deployment stops when saving secrets is forbidden", () => {
   assert.match(result.stderr, /Supabase secrets failed \(403\)/);
   assert.doesNotMatch(result.stderr, /private-service-response/);
   assert.doesNotMatch(result.stdout, /Deployed backend verified/);
+});
+
+test("a manual sync also publishes the Firebase and LiveKit settings", () => {
+  const result = deployWithSecretsResponse(200, "", true);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Published backend settings OWNER_SETUP_CODE, LIVEKIT_URL/);
 });

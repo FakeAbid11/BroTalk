@@ -3,6 +3,13 @@ const ref = process.env.SUPABASE_PROJECT_REF;
 const access = process.env.SUPABASE_ACCESS_TOKEN;
 if (!ref || !access)
   throw new Error("Supabase deployment configuration is incomplete");
+const names = ["OWNER_SETUP_CODE"];
+if (process.env.SYNC_SERVICE_SECRETS === "true")
+  names.push("LIVEKIT_URL", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET", "FIREBASE_SERVICE_ACCOUNT_JSON");
+const secrets = names.map(name => ({ name, value: process.env[name] }));
+if (secrets.some(s => !s.value)) throw new Error("Backend service secrets missing");
+if (!/^[a-f0-9]{48}$/.test(process.env.OWNER_SETUP_CODE))
+  throw new Error("Invalid OWNER_SETUP_CODE format");
 function diagnostics(result) {
   let output = [result.stdout, result.stderr].filter(Boolean).join("\n");
   for (const name of ["SUPABASE_ACCESS_TOKEN", "SUPABASE_DB_PASSWORD", "OWNER_SETUP_CODE", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET", "FIREBASE_SERVICE_ACCOUNT_JSON"]) {
@@ -57,16 +64,8 @@ if (pushed.status !== 0) {
   diagnostics(pushed);
   throw new Error("Database migration failed");
 }
-const secrets = [
-  "LIVEKIT_URL",
-  "LIVEKIT_API_KEY",
-  "LIVEKIT_API_SECRET",
-  "FIREBASE_SERVICE_ACCOUNT_JSON",
-  "OWNER_SETUP_CODE",
-].map((name) => ({ name, value: process.env[name] }));
-if (secrets.some((s) => !s.value))
-  throw new Error("Backend service secrets missing");
 await management("secrets", "POST", secrets);
+console.log("Published backend settings", names.join(", "));
 const deployed = spawnSync(
   "supabase",
   ["functions", "deploy", "api", `--remote=${ref}`, "--use-api", "--no-verify-jwt", "--yes"],

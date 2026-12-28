@@ -7,15 +7,15 @@ android {
         applicationId = "com.fakeabid11.brotalk"
         minSdk = 26
         targetSdk = 35
-        versionCode = 11
-        versionName = "0.1.9"
+        versionCode = 12
+        versionName = "0.1.10"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "SUPABASE_URL", "\"${System.getenv("SUPABASE_URL") ?: ""}\"")
         buildConfigField("String", "SUPABASE_KEY", "\"${System.getenv("SUPABASE_PUBLISHABLE_KEY") ?: ""}\"")
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
         externalNativeBuild { cmake { arguments += "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON" } }
     }
-    signingConfigs { create("release") { storeFile = file("brotalk.jks"); storePassword = System.getenv("OWNER_SETUP_CODE"); keyAlias = "brotalk"; keyPassword = System.getenv("OWNER_SETUP_CODE") } }
+    signingConfigs { create("release") { storeFile = file("brotalk.jks"); storePassword = System.getenv("ANDROID_SIGNING_PASSWORD"); keyAlias = "brotalk"; keyPassword = System.getenv("ANDROID_SIGNING_PASSWORD") } }
     buildTypes { getByName("release") { isMinifyEnabled = false; signingConfig = signingConfigs.getByName("release") } }
     buildFeatures { compose = true; buildConfig = true }
     externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt"); version = "3.22.1" } }

@@ -35,7 +35,16 @@ if (mode) {
   const latest = readdirSync(tools).filter(name => /^\d+\.\d+\.\d+$/.test(name))
     .sort((a, b) => a.localeCompare(b, "en", { numeric: true })).at(-1);
   assert.ok(latest, "Android SDK build tools are missing");
-  const info = execFileSync(join(tools, latest, "aapt"), ["dump", "badging", join(folder, artifact(".apk"))], { encoding: "utf8" });
+  const apk = join(folder, artifact(".apk"));
+  const report = execFileSync(join(tools, latest, "apksigner"), ["verify", "--print-certs", apk], { encoding: "utf8" });
+  const certificates = new Set(
+    Array.from(report.matchAll(/^.*Signer.*certificate SHA-256 digest: ([0-9a-f]{64})\s*$/gim),
+      match => match[1].toLowerCase()),
+  );
+  const expectedSigner = read("ci/android-signer.sha256").trim();
+  assert.deepEqual([...certificates], [expectedSigner], "APK signer differs from v0.1.9");
+  console.log("Verified BroTalk APK signature and signing certificate", expectedSigner);
+  const info = execFileSync(join(tools, latest, "aapt"), ["dump", "badging", apk], { encoding: "utf8" });
   const manifest = info.split(/\r?\n/).find(line => line.startsWith("package: "));
   assert.ok(manifest?.includes("name='com.fakeabid11.brotalk'"), "Unexpected Android package");
   assert.ok(manifest.includes(`versionName='${android}'`) && manifest.includes(`versionCode='${code}'`),

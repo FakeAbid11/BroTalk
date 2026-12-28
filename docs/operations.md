@@ -2,7 +2,9 @@
 
 ## Owner setup
 
-The first owner is reserved as `FakeAbid`. The one-time owner setup credential is stored privately on the owner's computer and as a GitHub secret. Open **Owner setup**, enter `FakeAbid`, choose your own password, and enter the setup credential. Owner creation works once. Do not share the setup credential: it also protects the encrypted Android signing backup.
+The first owner is reserved as `FakeAbid`. The one-time owner setup credential is stored privately on the owner's computer and as a GitHub secret. Open **Owner setup**, enter `FakeAbid`, choose your own password, and enter the setup credential. Owner creation works once. The setup credential only authorizes first registration. Changing it never resets a password or reopens registration.
+
+To rotate it, run `node scripts/prepare-owner.mjs <absolute-path-to-new-private-file>` with a new file in a restricted directory outside the checkout. The helper generates 24 random bytes as 48 lowercase hex characters. It never uploads a value or overwrites an existing file. Save a secure backup in a password manager and update the GitHub Actions secret `OWNER_SETUP_CODE` using the repository settings or the GitHub CLI with standard input. Run **Deploy backend** on the verified main commit with service sync disabled. Confirm the job reports publishing only the owner setting and passes its smoke checks. If an update fails, restore the last known working value from your private backup or issue another fresh code and repeat deployment.
 
 Use **Owner controls** to create a single-use invitation valid for seven days. Send that code privately to your friend. Ordinary users cannot create invitations or gain owner status by changing their client.
 
@@ -10,9 +12,15 @@ For a forgotten password, generate a reset code for the intended account and pri
 
 ## Updates and signing
 
-All builds run in GitHub Actions. Keep `ci/android-signing.enc.json` and an offline backup of `OWNER_SETUP_CODE`. The encrypted signing file is safe to commit; its decryption credential is not. Losing either may prevent Android users from installing updates over the existing application. Never regenerate the signing key for an existing release.
+All builds run in GitHub Actions. The encrypted backup in `ci/android-signing.enc.json` contains the original Android identity. Archive it securely and keep both signing secrets in a separate encrypted backup.
 
-GitHub cannot reveal secret values after they are stored. Supabase deployment copies Firebase and LiveKit credentials into Supabase Edge Function secrets. Client builds contain only public project configuration, never administrative credentials.
+- `ANDROID_SIGNING_ENCRYPTION_KEY` protects the file in Git. Use 32 random bytes in lowercase hexadecimal.
+- `ANDROID_SIGNING_PASSWORD` unlocks the PKCS12 store and its `brotalk` entry. Use a unique password.
+- `ci/android-signer.sha256` pins the public certificate from v0.1.9. GitHub checks it when opening the store, after building the APK and before publishing.
+
+If restoration fails, stop signing. Restore the matching backup and credentials, then verify the original certificate on a hosted runner. Never regenerate the identity or change the pinned fingerprint to silence a failure. For a code rollback retain the new signing configuration and encrypted backup together. Older revisions that used the setup code for signing cannot use the rotated setup code to sign updates.
+
+GitHub cannot reveal secret values after they are stored. Routine deployments update only `OWNER_SETUP_CODE` in Edge Function secrets. For first deployment or a planned service rotation, verify the new credentials in GitHub, then run **Deploy backend** manually on main and enable **Also publish the configured Firebase and LiveKit credentials**. Keep the previous keys until you verify call fallback and notifications. Client builds contain only public project configuration, never administrative credentials.
 
 An expired Supabase deployment token stops future deployments, not the currently deployed app. Replace `SUPABASE_ACCESS_TOKEN` with a renewed token scoped to this project.
 

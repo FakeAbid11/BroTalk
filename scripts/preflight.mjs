@@ -15,6 +15,8 @@ const required = [
 if (required.some((name) => !process.env[name]))
   throw new Error("One or more required repository secrets are missing");
 const e = process.env;
+if (!/^[a-f0-9]{48}$/.test(e.OWNER_SETUP_CODE))
+  throw new Error("OWNER_SETUP_CODE must contain 24 random bytes in lowercase hex");
 if (
   new URL(e.SUPABASE_URL).hostname !== `${e.SUPABASE_PROJECT_REF}.supabase.co`
 )
