@@ -837,10 +837,13 @@ try {
         await page.getByRole("button", { name: "Unmute", exact: true }).waitFor();
         await page.keyboard.press("m");
         await page.getByRole("button", { name: "Mute", exact: true }).waitFor();
+        const cameraToggle = page.getByRole("button", { name: /^Turn camera (on|off)$/ });
+        const cameraBefore = await cameraToggle.getAttribute("aria-label");
+        const cameraAfter = cameraBefore === "Turn camera on" ? "Turn camera off" : "Turn camera on";
         await page.keyboard.press("v");
-        await page.getByRole("button", { name: "Turn camera off", exact: true }).waitFor();
+        await page.getByRole("button", { name: cameraAfter, exact: true }).waitFor();
         await page.keyboard.press("v");
-        await page.getByRole("button", { name: "Turn camera on", exact: true }).waitFor();
+        await page.getByRole("button", { name: cameraBefore, exact: true }).waitFor();
         await page.getByRole("button", { name: "Mute", exact: true }).click();
         await page.getByRole("button", { name: "Unmute", exact: true }).waitFor();
         await capture(page, "game-overlay");
