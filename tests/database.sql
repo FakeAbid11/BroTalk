@@ -1,7 +1,17 @@
 begin;
 insert into auth.users values('00000000-0000-0000-0000-000000000001'),('00000000-0000-0000-0000-000000000002'),('00000000-0000-0000-0000-000000000003');
-insert into public.profiles(id,username) values('00000000-0000-0000-0000-000000000001','FakeAbid'),('00000000-0000-0000-0000-000000000002','Friend'),('00000000-0000-0000-0000-000000000003','Stranger');
-insert into private.owner(user_id) values('00000000-0000-0000-0000-000000000001');
+insert into public.profiles(id,username) values('00000000-0000-0000-0000-000000000002','Friend'),('00000000-0000-0000-0000-000000000003','Stranger');
+select public.reserve_registration('FakeAbid', repeat('a', 64), true);
+select public.finish_registration('FakeAbid','00000000-0000-0000-0000-000000000001', true);
+do $$ begin
+ if (select count(*) from private.owner) <> 1 then raise exception 'Expected one owner'; end if;
+ begin
+  perform public.reserve_registration('FakeAbid', repeat('b', 64), true);
+  raise exception 'Duplicate owner registration accepted';
+ exception when others then
+  if sqlerrm not in ('Username unavailable','Owner setup unavailable') then raise; end if;
+ end;
+end $$;
 do $$ declare a uuid='00000000-0000-0000-0000-000000000001'; b uuid='00000000-0000-0000-0000-000000000002'; f uuid; c jsonb; begin
  if has_function_privilege('authenticated','public.command(uuid,text,jsonb)','EXECUTE') then raise exception 'Client can impersonate another user'; end if;
  if has_table_privilege('authenticated','public.messages','INSERT') then raise exception 'Client can bypass message checks'; end if;

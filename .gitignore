@@ -17,3 +17,6 @@ supabase/.branches/
 .idea/
 .DS_Store
 Thumbs.db
+/brotalk doc/
+*.p12
+*.dpapi

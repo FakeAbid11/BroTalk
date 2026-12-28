@@ -1,5 +1,11 @@
 # Verification record
 
+## v0.1.10
+
+Android version code 12 must use the same certificate as the published v0.1.9 APK. The signing job checks the saved identity. Both the build and release jobs verify the APK signature, package, version and certificate. The Windows installer must report 0.1.10.
+
+The database transaction checks first registration and rejects a second owner. The Edge Function fixture exercises a bad code, a valid code, rotation and existing account login. Production checks leave existing users alone. Verify an in-place Android update on a physical device before relying on preserved local settings.
+
 ## v0.1.9
 
 Android version code 11 updates the signed v0.1.8 APK. Windows and Android should report 0.1.9. The published release links the exact build and deployment.

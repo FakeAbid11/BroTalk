@@ -1,9 +1,7 @@
-BroTalk v0.1.9 makes conversations easier to scan and gives calls more room on smaller screens. Install the signed Android APK (version code 11) over v0.1.8 to keep your settings.
+BroTalk v0.1.10 keeps the same Android signing certificate as v0.1.9. Install the signed APK (version code 12) over your current installation to keep your settings.
 
-- **Chat** groups consecutive messages from the same person within five minutes. A new day starts a new group, and failed messages keep their own Retry action.
-- **Friends** shows unread counts beside BroTalk’s two-line mark. Open a conversation’s options to block someone, away from the call buttons.
-- **Windows calls** keep mute, camera, share, noise suppression and hang-up controls in reach. In smaller windows, open **Call options** to choose a microphone, camera, sharing resolution or frame rate.
-- **Android** has clearer error text, easier-to-reach call controls and more room for larger text. Change noise suppression during a call or in **Settings → Audio**.
+- The owner can now replace the initial setup code independently of Android updates. Existing users can keep their passwords.
+- Each release verifies the APK signature against the certificate from v0.1.9 before publication.
 
 GitHub Actions builds and tests both apps. [Physical device checks](https://github.com/FakeAbid11/BroTalk/blob/main/docs/verification.md) are still pending for speech quality, mute behavior, live video corners, latency, CPU and battery use, and shared audio.
 

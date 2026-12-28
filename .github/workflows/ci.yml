@@ -18,26 +18,24 @@ jobs:
   signing:
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    env:
-      OWNER_SETUP_CODE: ${{ secrets.OWNER_SETUP_CODE }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
-      - name: Restore or create encrypted signing identity
+      - name: Check the encrypted backup against the v0.1.9 certificate
+        env:
+          ANDROID_SIGNING_ENCRYPTION_KEY: ${{ secrets.ANDROID_SIGNING_ENCRYPTION_KEY }}
+          ANDROID_SIGNING_PASSWORD: ${{ secrets.ANDROID_SIGNING_PASSWORD }}
         run: |
-          mkdir -p ci
-          if [ ! -f ci/android-signing.enc.json ]; then
-            keytool -genkeypair -keystore /tmp/brotalk.jks -alias brotalk -keyalg RSA -keysize 3072 -validity 10000 -dname 'CN=BroTalk, OU=Personal, O=BroTalk, C=BD' -storepass:env OWNER_SETUP_CODE -keypass:env OWNER_SETUP_CODE
-            node scripts/signing.mjs encrypt /tmp/brotalk.jks ci/android-signing.enc.json
-          fi
-      - uses: actions/upload-artifact@v4
-        with:
-          name: android-signing-encrypted
-          path: ci/android-signing.enc.json
-          retention-days: 3
+          set -euo pipefail
+          store="$RUNNER_TEMP/brotalk.p12"
+          trap 'rm -f "$store"' EXIT
+          node scripts/signing.mjs decrypt ci/android-signing.enc.json "$store"
+          keytool -exportcert -alias brotalk -keystore "$store" -storepass:env ANDROID_SIGNING_PASSWORD | sha256sum | cut -d' ' -f1 | diff - ci/android-signer.sha256
   checks:
     runs-on: ubuntu-24.04
     timeout-minutes: 23
@@ -110,6 +108,8 @@ jobs:
           deno-version: v2.x
       - run: deno check --node-modules-dir=auto --no-lock supabase/functions/api/index.ts
         if: ${{ !cancelled() }}
+      - name: Verify owner setup and existing login against isolated Auth fixtures
+        run: deno test --node-modules-dir=auto --no-lock --allow-env ci/owner.test.ts
   windows:
     runs-on: windows-latest
     timeout-minutes: 35
@@ -162,8 +162,6 @@ jobs:
     env:
       SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
       SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
-      GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
-      OWNER_SETUP_CODE: ${{ secrets.OWNER_SETUP_CODE }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -176,16 +174,20 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.13"
-      - uses: actions/download-artifact@v4
-        with:
-          name: android-signing-encrypted
-          path: ci
-      - name: Configure Firebase and signing
+      - name: Configure Firebase and restore the signing backup
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+          ANDROID_SIGNING_ENCRYPTION_KEY: ${{ secrets.ANDROID_SIGNING_ENCRYPTION_KEY }}
         run: |
           printf '%s' "$GOOGLE_SERVICES_JSON" > apps/android/app/google-services.json
           node scripts/signing.mjs decrypt ci/android-signing.enc.json apps/android/app/brotalk.jks
       - run: gradle -p apps/android testReleaseUnitTest lintRelease assembleRelease --no-daemon
-      - name: Verify Android APK version
+        env:
+          ANDROID_SIGNING_PASSWORD: ${{ secrets.ANDROID_SIGNING_PASSWORD }}
+      - name: Remove temporary keystore
+        if: always()
+        run: rm -f apps/android/app/brotalk.jks
+      - name: Verify APK version and signing certificate
         run: node scripts/release-version.mjs --android apps/android/app/build/outputs/apk/release
       - uses: actions/upload-artifact@v4
         if: always()
