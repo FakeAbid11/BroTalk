@@ -36,6 +36,37 @@ class AppearanceInstrumentedTest {
         }
     }
 
+    @Test fun changeScreenIsSeparateFromStopAndBothWaitForThePicker() {
+        val busy = mutableStateOf(false)
+        var changes = 0
+        var stops = 0
+        compose.setContent {
+            BroTalkTheme {
+                Surface {
+                    ActiveShareControls(
+                        status = "Sharing screen and device audio · 1080p · 30 FPS",
+                        enabled = !busy.value,
+                        onChange = { changes++; busy.value = true },
+                        onStop = { stops++ },
+                    )
+                }
+            }
+        }
+        val change = compose.onNodeWithText("Change screen")
+        val stop = compose.onNodeWithText("Stop sharing")
+        change.assertIsDisplayed()
+        captureDisplay("change-screen")
+        change.performClick()
+        change.assertIsNotEnabled()
+        stop.assertIsNotEnabled()
+        compose.runOnIdle {
+            assertTrue(changes == 1 && stops == 0)
+            busy.value = false
+        }
+        stop.assertIsDisplayed().performClick()
+        compose.runOnIdle { assertTrue(changes == 1 && stops == 1) }
+    }
+
     @Test fun gameOverlayUsesOnlyCallDetailsAndFollowsMuteState() {
         val muted = mutableStateOf(true)
         val route = mutableStateOf("direct")

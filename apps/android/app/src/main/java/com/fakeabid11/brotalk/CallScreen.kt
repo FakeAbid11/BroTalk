@@ -62,7 +62,7 @@ private val CallPreviewCornerRadius = 12.dp
 
 private enum class CallSheet { More, Share }
 private class CallLifetime { var alive = true }
-private data class ShareRequest(val engine: CallEngine, val width: Int, val fps: Int, val deviceAudio: Boolean)
+private data class ShareRequest(val engine: CallEngine, val next: ScreenShare, val replacing: ScreenShare?)
 
 /** Remains mounted for the whole call, including while only the compact bar is visible. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -150,8 +150,8 @@ internal fun CallHost(
         if (request != null && isCurrent(request.engine) && result.resultCode == Activity.RESULT_OK && data != null) {
             request.engine.launch {
                 try {
-                    if (isCurrent(request.engine) && !request.engine.sharing) {
-                        request.engine.share(data, request.width, request.fps, request.deviceAudio)
+                    if (isCurrent(request.engine)) {
+                        request.engine.share(data, request.next, request.replacing)
                     }
                 } finally {
                     shareBusy = false
@@ -206,21 +206,25 @@ internal fun CallHost(
 
     fun stopSharing() {
         val current = engine ?: return
+        val active = current.activeShare ?: return
         if (shareBusy || !isCurrent(current)) return
         shareBusy = true
         current.launch {
             try {
-                current.stopShare()
+                current.stopShare(active)
                 sheet = null
             }
             finally { shareBusy = false }
         }
     }
 
-    fun startSharing() {
+    fun chooseScreen() {
         val current = engine ?: return
-        if (shareBusy || current.sharing || !isCurrent(current)) return
-        pendingShare = ShareRequest(current, width, fps, deviceAudio)
+        if (shareBusy || !isCurrent(current)) return
+        val active = current.activeShare
+        val next = if (active == null) ScreenShare(width, fps, deviceAudio)
+            else ScreenShare(active.width, active.fps, active.deviceAudio)
+        pendingShare = ShareRequest(current, next, active)
         shareBusy = true
         sheet = null
         try {
@@ -303,20 +307,10 @@ internal fun CallHost(
             },
             details = {
                 if (current?.sharing == true) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(Icons.Default.ScreenShare, null, tint = CallSharing, modifier = Modifier.size(24.dp))
-                        Text(current.sharingLabel(), color = CallSharing, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
-                        TextButton(
-                            onClick = ::stopSharing,
-                            enabled = enabled && !shareBusy,
-                            modifier = Modifier.heightIn(min = 48.dp),
-                            colors = ButtonDefaults.textButtonColors(contentColor = CallSharing),
-                        ) { Text("Stop") }
-                    }
+                    ActiveShareControls(
+                        current.sharingLabel(), enabled && !shareBusy, ::chooseScreen, ::stopSharing,
+                        Modifier.padding(horizontal = 16.dp),
+                    )
                 }
                 NoiseSuppressionSwitch(Modifier.padding(horizontal = 16.dp), engine = current, enabled = enabled)
                 current?.error?.takeIf { it.isNotEmpty() }?.let { message ->
@@ -429,13 +423,22 @@ internal fun CallHost(
                     }
                 } else {
                     Text("Share your screen", style = MaterialTheme.typography.headlineSmall)
-                    if (current.sharing) {
-                        Text(current.sharingLabel(), color = CallSharing, modifier = Modifier.padding(top = 12.dp))
-                        Text("Stop sharing to change quality or audio settings", color = CallSecondary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
-                    } else {
-                        Text("Choose the quality here, then pick what to share in Android", color = CallSecondary, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 8.dp))
+                    val active = current.activeShare
+                    if (active != null) {
+                        val resolution = if (active.width == 0) "Source" else "${active.width}p"
+                        Text(
+                            "Choose what to share in Android. Your current screen may stay visible while you choose.",
+                            color = CallSecondary, style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.padding(vertical = 12.dp),
+                        )
+                        ActiveShareControls(
+                            "${current.sharingLabel()} · $resolution · ${active.fps} FPS",
+                            enabled && !shareBusy, ::chooseScreen, ::stopSharing,
+                        )
+                        return@Column
                     }
-                    val canEdit = !current.sharing && !shareBusy
+                    Text("Choose the quality here, then pick what to share in Android", color = CallSecondary, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 8.dp))
+                    val canEdit = !shareBusy
                     Spacer(Modifier.height(24.dp))
                     Text("Resolution", style = MaterialTheme.typography.titleSmall)
                     CallChoices(listOf(720, 1080, 1440, 0), width, canEdit, label = { if (it == 0) "Source" else "${it}p" }) { width = it }
@@ -461,18 +464,45 @@ internal fun CallHost(
                     }
                     Spacer(Modifier.height(24.dp))
                     Button(
-                        onClick = if (current.sharing) ::stopSharing else ::startSharing,
+                        onClick = ::chooseScreen,
                         enabled = enabled && !shareBusy,
                         modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
                         shape = MaterialTheme.shapes.small,
-                        colors = ButtonDefaults.buttonColors(containerColor = if (current.sharing) CallDanger else CallAccent, contentColor = if (current.sharing) Color.White else CallBackground),
+                        colors = ButtonDefaults.buttonColors(containerColor = CallAccent, contentColor = CallBackground),
                     ) {
-                        Icon(if (current.sharing) Icons.Default.StopScreenShare else Icons.Default.ScreenShare, null)
+                        Icon(Icons.Default.ScreenShare, null)
                         Spacer(Modifier.width(8.dp))
-                        Text(if (shareBusy) "Please wait…" else if (current.sharing) "Stop sharing" else "Start sharing")
+                        Text(if (shareBusy) "Please wait…" else "Start sharing")
                     }
                 }
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun ActiveShareControls(
+    status: String,
+    enabled: Boolean,
+    onChange: () -> Unit,
+    onStop: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(Icons.Default.ScreenShare, null, tint = CallSharing, modifier = Modifier.size(20.dp))
+            Text(status, color = CallSharing, style = MaterialTheme.typography.labelMedium)
+        }
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(
+                onClick = onChange, enabled = enabled, modifier = Modifier.heightIn(min = 48.dp),
+                colors = ButtonDefaults.textButtonColors(contentColor = CallAccent),
+            ) { Text("Change screen") }
+            TextButton(
+                onClick = onStop, enabled = enabled, modifier = Modifier.heightIn(min = 48.dp),
+                colors = ButtonDefaults.textButtonColors(contentColor = BroTalkColors.ErrorText),
+            ) { Text("Stop sharing") }
         }
     }
 }

@@ -22,7 +22,9 @@ Choose **Settings → Appearance** to switch between Dark and Onyx. Dark is the 
 
 The owner opens **Owner setup**, enters `FakeAbid`, chooses a password, and supplies the privately stored setup code. After signing in, **Owner controls** creates single-use invitations. Friends register using their username, password, and invitation, then sign in with only username and password.
 
-Add friends by username and accept their requests to exchange messages or start calls. Open a message menu on Windows or press and hold a message on Android to reply, edit your own text or delete your own message for both people. Quotes reflect edits and deletions after sync. Screen sharing asks for system permission each time it starts. Quality settings apply to the next sharing session and depend on the source device and connection.
+Add friends by username and accept their requests to exchange messages or start calls. Open a message menu on Windows or press and hold a message on Android to reply, edit your own text or delete your own message for both people. Quotes reflect edits and deletions after sync.
+
+During a screen share, select **Change screen** to reopen the system picker. The current screen may stay visible while you choose. On Windows, use the button below the call controls or the two arrows in the game overlay. On Android, use the call screen or **Share** menu. Android keeps your quality and device audio preferences. Available screens, apps and audio depend on the device and operating system.
 
 In a chat, hover or focus a message on Windows, or tap its text on Android, to copy it or react. Pick a different emoji to switch your reaction, or select yours again to remove it. The first eligible HTTP or HTTPS link gets a local card showing the destination and readable text from its path. The site is only contacted when you open it.
 

@@ -43,7 +43,9 @@ export class CallMedia {
   private remote = new MediaStream();
   private screen = new MediaStream();
   private capture?: MediaStream;
+  private retiringCapture?: MediaStream;
   private sharePending = false;
+  private shareStopping = false;
   private sharePublished = false;
   private transceivers: RTCRtpTransceiver[] = [];
   private cursor = 0;
@@ -112,7 +114,7 @@ export class CallMedia {
         },
         camera: this.camera,
         sharing: this.sharePublished,
-        canShare: !this.sharePending && this.screenTransportReady(),
+        canShare: !this.sharePending && !this.shareStopping && this.screenTransportReady(),
         // Direct calls reserve a screen receiver before the peer starts sharing.
         // Its existence (or unmute event) alone does not mean it has screen video.
         receivingScreen: !!this.screen.getVideoTracks().length &&
@@ -332,6 +334,9 @@ export class CallMedia {
     if (this.stopped || this.switching) return;
     this.switching = true;
     const revision = ++this.transportRevision;
+    this.releaseRetiringCapture();
+    // A first share still awaiting publication has no confirmed peer state.
+    if (this.capture && !this.sharePublished) void this.stopShare();
     const deadline = Date.now() + 30000;
     this.recoveryDeadline = setTimeout(() => this.endLocally("Call ended: connection recovery timed out"), 30000);
     clearTimeout(this.poll);
@@ -477,6 +482,7 @@ export class CallMedia {
        /permission|unauthorized|forbidden|session|not active|call has ended|call unavailable/i.test(error.message)));
   }
   private releaseRoom(room: import("livekit-client").Room) {
+    this.releaseRetiringCapture();
     if (this.room === room) this.room = undefined;
     if (this.microphoneRoom === room) {
       this.microphoneRoom = undefined;
@@ -817,18 +823,30 @@ export class CallMedia {
       await this.stopShare();
       return;
     }
-    if (this.sharePending || !this.screenTransportReady())
+    await this.chooseScreen(quality, fps);
+  }
+  async changeScreen(quality: string, fps: number) {
+    if (!this.capture || !this.sharePublished) return;
+    await this.chooseScreen(quality, fps, this.capture);
+  }
+  private async chooseScreen(quality: string, fps: number, previous?: MediaStream) {
+    if (this.sharePending || this.shareStopping || !this.screenTransportReady())
       throw new Error("Wait for the call to connect before sharing your screen.");
     this.sharePending = true;
     this.emit();
     try {
-      await this.startShare(quality, fps);
+      await this.startShare(quality, fps, previous);
     } finally {
+      this.releaseRetiringCapture();
       this.sharePending = false;
       this.emit();
     }
   }
-  private async startShare(quality: string, fps: number) {
+  private releaseRetiringCapture() {
+    this.retiringCapture?.getTracks().forEach((track) => track.stop());
+    this.retiringCapture = undefined;
+  }
+  private async startShare(quality: string, fps: number, previous?: MediaStream) {
     const revision = this.transportRevision;
     const resolution =
       quality === "720p"
@@ -836,30 +854,45 @@ export class CallMedia {
         : quality === "1080p" || quality === "Auto"
           ? 1920
           : 3840;
-    const stream = await navigator.mediaDevices.getDisplayMedia({
-      video: {
-        width: { ideal: resolution },
-        frameRate: { ideal: fps, max: fps },
-      },
-      audio: true,
-    });
-    if (!this.screenTransportReady() || revision !== this.transportRevision) {
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getDisplayMedia({
+        video: {
+          width: { ideal: resolution },
+          frameRate: { ideal: fps, max: fps },
+        },
+        audio: true,
+      });
+    } catch (error) {
+      if (error instanceof Error && (error.name === "NotAllowedError" || error.name === "AbortError")) return;
+      throw error;
+    }
+    if (this.capture !== previous || !this.screenTransportReady() || revision !== this.transportRevision) {
       stream.getTracks().forEach((t) => t.stop());
-      if (!this.stopped) throw new Error("The call connection changed. Try sharing again.");
+      if (!this.stopped && this.capture === previous) throw new Error("The call connection changed. Try sharing again.");
       return;
     }
     const video = stream.getVideoTracks()[0];
-    if (!video) {
+    if (!video || video.readyState === "ended") {
       stream.getTracks().forEach((track) => track.stop());
       throw new Error("No screen video is available.");
     }
+    // Consent is complete. Stop and hang-up must now release both sources,
+    // even while a sender or room operation is still pending.
+    this.retiringCapture = previous;
     this.capture = stream;
-    video.contentHint = "detail";
-    video.onended = () => { if (this.capture === stream) void this.stopShare(); };
+    const current = () => !this.stopped && this.capture === stream && revision === this.transportRevision;
     try {
+      previous?.getTracks().forEach((track) => { track.enabled = false; });
+      video.contentHint = "detail";
+      video.onended = () => { if (!this.stopped && this.capture === stream) void this.stopShare(); };
       if (this.pc && this.transceivers.length) {
-        await this.transceivers[2].sender.replaceTrack(video);
-        const params = this.transceivers[2].sender.getParameters();
+        const sender = this.transceivers[2].sender;
+        await sender.replaceTrack(video);
+        if (!current()) return;
+        await this.transceivers[3].sender.replaceTrack(stream.getAudioTracks()[0] ?? null);
+        if (!current()) return;
+        const params = sender.getParameters();
         if (params.encodings.length) {
           params.encodings[0].maxBitrate =
             resolution === 3840
@@ -867,22 +900,27 @@ export class CallMedia {
               : resolution === 1920
                 ? 8000000
                 : 3000000;
-          await this.transceivers[2].sender.setParameters(params);
+          await sender.setParameters(params);
         }
-        if (stream.getAudioTracks()[0])
-          await this.transceivers[3].sender.replaceTrack(
-            stream.getAudioTracks()[0],
-          );
-      } else if (this.room) await this.publishScreen();
+      } else if (this.room) {
+        const participant = this.room.localParticipant;
+        if (previous) {
+          await Promise.all(previous.getTracks().map((track) => participant.unpublishTrack(track, false)));
+          if (!current()) return;
+        }
+        await this.publishScreen();
+      }
       if (this.stopped || this.capture !== stream) return;
-      if (revision !== this.transportRevision || video.readyState === "ended")
+      if (revision !== this.transportRevision || stream.getVideoTracks()[0]?.readyState !== "live")
         throw new Error("Screen sharing was interrupted. Try sharing again.");
+      if (previous) return;
       await this.request("call_media", { id: this.call.id, sharing: true });
       if (this.stopped || this.capture !== stream) return;
       this.sharePublished = true;
       this.emit();
     } catch (error) {
-      if (this.capture === stream) await this.stopShare();
+      if (!current()) return;
+      await this.stopShare();
       throw error;
     }
   }
@@ -909,16 +947,20 @@ export class CallMedia {
   }
   async stopShare() {
     const stream = this.capture;
+    if (!stream || this.stopped) return;
+    this.shareStopping = true;
     this.capture = undefined;
     this.sharePublished = false;
-    stream?.getTracks().forEach((track) => track.stop());
+    const tracks = [...stream.getTracks(), ...(this.retiringCapture?.getTracks() ?? [])];
+    this.releaseRetiringCapture();
+    stream.getTracks().forEach((track) => track.stop());
     this.emit();
     await Promise.allSettled([
       ...(this.pc
         ? this.transceivers.slice(2).map((item) => item.sender.replaceTrack(null))
         : []),
       ...(this.room
-        ? (stream?.getTracks() || []).map((track) =>
+        ? tracks.map((track) =>
             this.room!.localParticipant.unpublishTrack(track),
           )
         : []),
@@ -926,6 +968,7 @@ export class CallMedia {
     await this.request("call_media", { id: this.call.id, sharing: false }).catch(
       () => {},
     );
+    this.shareStopping = false;
     this.emit();
   }
   async switchDevice(kind: "audioinput" | "videoinput", deviceId: string) {
@@ -1016,6 +1059,7 @@ export class CallMedia {
   stop() {
     if (this.stopped) return;
     this.stopped = true;
+    this.releaseRetiringCapture();
     ++this.cameraRevision;
     ++this.microphoneDeviceRevision;
     ++this.transportRevision;

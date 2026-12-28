@@ -20,6 +20,8 @@ import {
   MicOff,
   VideoOff,
   MonitorUp,
+  ScreenShareOff,
+  ArrowRightLeft,
   PhoneOff,
   Send,
   Shield,
@@ -865,7 +867,7 @@ function CallView({
             <option value={60}>60 FPS</option>
           </select>
         </label>
-        <span className="sharing-help">Quality and frame rate apply to your next share. Audio depends on the source you choose.</span>
+        <span className="sharing-help">Quality and frame rate apply when you start or change screens. Audio depends on the source you choose.</span>
       </div>
       <div className="call-buttons">
         {overlay.enabled && (
@@ -909,8 +911,14 @@ function CallView({
           title={media?.sharing ? "Stop sharing" : "Share screen"}
           onClick={() => execute(() => controller.current!.share(quality, fps))}
         >
-          <MonitorUp />
+          {media?.sharing ? <ScreenShareOff /> : <MonitorUp />}
         </IconButton>
+        {overlay.enabled && media?.sharing && (
+          <IconButton title="Change screen" disabled={!media.canShare}
+            onClick={() => execute(() => controller.current!.changeScreen(quality, fps))}>
+            <ArrowRightLeft />
+          </IconButton>
+        )}
         {compact && !overlay.enabled && (
           <button className="icon-button options-trigger" title="Call options" aria-label="Call options" popoverTarget="call-options">
             <SlidersHorizontal />
@@ -927,7 +935,13 @@ function CallView({
       {suppression?.error && <p className="call-error" role="status">{suppression.error}</p>}
       {media?.microphone.error && <p className="call-error" role="alert">{media.microphone.error}</p>}
       {media?.sharing && !overlay.enabled && (
-        <p className="sharing-label">Your screen is being shared</p>
+        <div className="sharing-label">
+          <span>Sharing your screen</span>
+          <button type="button" className="secondary" disabled={!media.canShare}
+            onClick={() => execute(() => controller.current!.changeScreen(quality, fps))}>
+            <ArrowRightLeft aria-hidden="true" /> Change screen
+          </button>
+        </div>
       )}
       {overlay.enabled && (
         <div className="overlay-hint" role="status" aria-live="polite"

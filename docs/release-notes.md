@@ -1,3 +1,9 @@
+BroTalk v0.1.15 lets you change the shared screen during a call (version code 17).
+
+- On Windows, select **Change screen** below the call controls or use the two arrows in the game overlay to pick another display or window. Switching to a source without audio also stops the previous source’s audio.
+- On Android, tap **Change screen** in the call or the **Share** menu. Android offers the choices supported by your device and keeps your quality and audio preferences.
+- Your current screen may stay visible while you choose. Cancel to keep sharing it, or use **Stop sharing** to end capture.
+
 BroTalk v0.1.14 makes its Windows and Android game overlays more useful during calls (version code 16).
 
 - On Windows, larger call controls show clear toggle states and include M for microphone, V for camera and S for sharing. Press Escape to return to BroTalk. Drag the caller name or status row to move the overlay.
