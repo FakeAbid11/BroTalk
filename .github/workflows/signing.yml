@@ -19,7 +19,8 @@ jobs:
           gh release download v0.1.9 -p app-release.apk -D "$RUNNER_TEMP"
           echo "6ccfa6624a89ef001477ca2c8d2dda50414ea9001f0d8c1348dd8e3eae586bb0  $RUNNER_TEMP/app-release.apk" | sha256sum -c -
           apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
-          "$apksigner" verify --print-certs "$RUNNER_TEMP/app-release.apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' > "$RUNNER_TEMP/signer"
+          "$apksigner" verify --print-certs "$RUNNER_TEMP/app-release.apk" | tee "$RUNNER_TEMP/certs"
+          awk '/^Signer .*certificate SHA-256 digest: / { print tolower($NF) }' "$RUNNER_TEMP/certs" | sort -u > "$RUNNER_TEMP/signer"
           grep -Ex '[0-9a-f]{64}' "$RUNNER_TEMP/signer"
       - name: Reprotect the existing private key and certificate
         env:
