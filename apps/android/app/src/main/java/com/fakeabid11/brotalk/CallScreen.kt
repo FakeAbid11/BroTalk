@@ -32,6 +32,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -40,6 +41,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.content.ContextCompat
 import io.livekit.android.renderer.TextureViewRenderer
 import kotlinx.coroutines.CancellationException
@@ -49,12 +51,12 @@ import livekit.org.webrtc.RendererCommon.ScalingType
 import org.json.JSONObject
 import java.time.Instant
 
-private val CallBackground = BroTalkColors.CallBackground
-private val CallPanelColor = BroTalkColors.Panel
-private val CallSecondary = BroTalkColors.Secondary
-private val CallAccent = BroTalkColors.Accent
-private val CallDanger = BroTalkColors.Danger
-private val CallSharing = BroTalkColors.Positive
+private val CallBackground: Color @Composable get() = BroTalkColors.CallBackground
+private val CallPanelColor: Color @Composable get() = BroTalkColors.Panel
+private val CallSecondary: Color @Composable get() = BroTalkColors.Secondary
+private val CallAccent: Color @Composable get() = BroTalkColors.Accent
+private val CallDanger: Color @Composable get() = BroTalkColors.Danger
+private val CallSharing: Color @Composable get() = BroTalkColors.Positive
 private val CallVideoCornerRadius = 16.dp
 private val CallPreviewCornerRadius = 12.dp
 
@@ -359,6 +361,9 @@ internal fun CallHost(
             containerColor = CallPanelColor,
             contentColor = BroTalkColors.Text,
         ) {
+            // Material 3 picks icons from the device theme for this separate dialog window.
+            val sheetWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
+            LaunchedEffect(sheetWindow) { sheetWindow?.useLightSystemIcons() }
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 24.dp, end = 24.dp, bottom = 28.dp)) {
                 if (sheet == CallSheet.More) {
                     Text("Call options", style = MaterialTheme.typography.headlineSmall)
@@ -688,7 +693,7 @@ private fun CallControl(
     }
     val surface = when {
         danger -> CallDanger
-        selected -> BroTalkColors.Raised
+        selected -> BroTalkColors.Selected
         else -> CallPanelColor
     }
     Column(

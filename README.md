@@ -18,6 +18,8 @@ Starting with v0.1.11, signed-in apps check for newer stable versions at startup
 
 ## Get started
 
+Choose **Settings → Appearance** to switch between Dark and Onyx. Dark is the default. The change applies immediately and stays on that device, including after you log out.
+
 The owner opens **Owner setup**, enters `FakeAbid`, chooses a password, and supplies the privately stored setup code. After signing in, **Owner controls** creates single-use invitations. Friends register using their username, password, and invitation, then sign in with only username and password.
 
 Add friends by username and accept their requests to exchange messages or start calls. Open a message menu on Windows or press and hold a message on Android to reply, edit your own text or delete your own message for both people. Quotes reflect edits and deletions after sync. Screen sharing asks for system permission each time it starts. Quality settings apply to the next sharing session and depend on the source device and connection.

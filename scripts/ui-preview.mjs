@@ -78,7 +78,7 @@ const history = (peer, count, prefix = "History", start = 1) => Array.from({ len
   created_at: new Date(now.getTime() - 3600000 + Math.floor((start + index) / 20) * 1000).toISOString(),
 }));
 
-async function openFixture(viewport, mode = "friends") {
+async function openFixture(viewport, mode = "friends", initialTheme) {
   const context = await browser.newContext({ viewport, deviceScaleFactor: 1, reducedMotion: "reduce", locale: "en-US", timezoneId: "Asia/Dhaka", serviceWorkers: "block" });
   const page = await context.newPage();
   page.on("pageerror", (error) => problems.push(`Browser error: ${error.name}`));
@@ -207,6 +207,7 @@ async function openFixture(viewport, mode = "friends") {
         ended.status = action === "call_decline" ? "declined" : "ended";
         return fulfill(ended);
       }
+      if (mode === "updates" && action === "update") return fulfill({ available: false });
       const responses = { snapshot, presence: {}, read: {}, signals: [], signal: {}, typing: {}, request: {},
         call_heartbeat: snapshot.calls[0] || { ...call, status: "ended" }, owner_users: people, owner_invites: [],
       };
@@ -224,7 +225,19 @@ async function openFixture(viewport, mode = "friends") {
       } catch { /* No live socket or external fallback is used. */ }
     });
   });
-  await context.addInitScript(({ session, signedIn, syntheticNoise }) => {
+  await context.addInitScript(({ session, signedIn, syntheticNoise, initialTheme, updates }) => {
+    if (initialTheme) localStorage.setItem("brotalk.theme", initialTheme);
+    if (updates) {
+      // The native bridge stays inside this isolated browser fixture.
+      window.isTauri = true;
+      window.__TAURI_INTERNALS__ = {
+        async invoke(command) {
+          if (command === "load_session") return JSON.stringify(session);
+          if (command === "plugin:app|version") return "0.1.0";
+          throw new Error("Unexpected fixture command");
+        },
+      };
+    }
     if (signedIn) sessionStorage.setItem("brotalk.session", JSON.stringify(session));
     window.__fixtureTracks = [];
     window.__fixturePeers = [];
@@ -341,7 +354,7 @@ async function openFixture(viewport, mode = "friends") {
       }
       close() { this.connectionState = "closed"; }
     };
-  }, { session, signedIn: mode !== "auth", syntheticNoise: mode === "noise" });
+  }, { session, signedIn: mode !== "auth", syntheticNoise: mode === "noise", initialTheme, updates: mode === "updates" });
   await page.goto(origin, { waitUntil: "networkidle" });
   await page.locator(mode === "auth" ? ".auth-card" : ".app-shell").waitFor();
   return { context, page, fixture };
@@ -359,6 +372,39 @@ async function capture(page, name) {
   await page.screenshot({ path: resolve(output, `${name}.png`), fullPage: true, animations: "disabled" });
   assert.equal(overflow, false, `${name} must not overflow horizontally`);
   checks.push(name);
+}
+async function checkInputContrast(page) {
+  const ratios = await page.evaluate(() => {
+    function luminance(css) {
+      const channels = css.match(/[\d.]+/g).slice(0, 3).map(Number).map(value => {
+        const n = value / 255;
+        return n <= .04045 ? n / 12.92 : ((n + .055) / 1.055) ** 2.4;
+      });
+      return .2126 * channels[0] + .7152 * channels[1] + .0722 * channels[2];
+    }
+    function contrast(a, b) {
+      const x = luminance(a), y = luminance(b);
+      return (Math.max(x, y) + .05) / (Math.min(x, y) + .05);
+    }
+    const field = getComputedStyle(document.querySelector('input[name="current"]'));
+    const panel = getComputedStyle(document.querySelector("dialog")).backgroundColor;
+    return {
+      outside: contrast(field.borderTopColor, panel),
+      inside: contrast(field.borderTopColor, field.backgroundColor),
+      text: contrast(field.color, field.backgroundColor),
+    };
+  });
+  assert.ok(ratios.outside >= 3 && ratios.inside >= 3 && ratios.text >= 4.5,
+    `Password field contrast: ${JSON.stringify(ratios)}`);
+}
+async function switchTheme(page, name) {
+  const radio = page.getByRole("radio", { name, exact: true });
+  await radio.check();
+  await page.waitForFunction((theme) => document.documentElement.dataset.theme === theme &&
+    localStorage.getItem("brotalk.theme") === theme, name.toLowerCase());
+  assert.equal(await radio.isChecked(), true);
+  assert.equal(await page.locator("main").evaluate(node => getComputedStyle(node).backgroundColor),
+    name === "Onyx" ? "rgb(11, 11, 15)" : "rgb(43, 45, 51)");
 }
 async function keyboardFocus(page, selector) {
   const locator = page.locator(selector);
@@ -491,6 +537,40 @@ try {
       await context.close();
     }
     {
+      const { context, page } = await openFixture(viewport, "auth", "onyx");
+      await page.locator('html[data-theme="onyx"] .auth-card').waitFor();
+      await capture(page, `onyx-login-${suffix}`);
+      await page.getByRole("button", { name: "Create account", exact: true }).click();
+      await page.getByLabel("Invitation code", { exact: true }).waitFor();
+      await capture(page, `onyx-register-${suffix}`);
+      await context.close();
+    }
+    {
+      const { context, page } = await openFixture(viewport, "updates");
+      const settings = page.getByRole("button", { name: "Settings", exact: true });
+      await page.getByRole("heading", { name: "All friends", exact: true }).waitFor();
+      await settings.click();
+      await page.getByText("BroTalk is up to date.", { exact: true }).waitFor();
+      assert.equal(await page.getByRole("radio", { name: "Dark", exact: true }).isChecked(), true);
+      await checkInputContrast(page);
+      await capture(page, `updates-${suffix}`);
+      await switchTheme(page, "Onyx");
+      await checkInputContrast(page);
+      await inViewport(page.getByRole("button", { name: "Check for updates", exact: true }), "Update action");
+      await capture(page, `onyx-updates-${suffix}`);
+      await page.keyboard.press("ArrowLeft");
+      assert.equal(await page.getByRole("radio", { name: "Dark", exact: true }).isChecked(), true,
+        "The arrow keys can switch the theme");
+      await switchTheme(page, "Onyx");
+      await page.reload({ waitUntil: "networkidle" });
+      await page.locator('html[data-theme="onyx"] .friends-page').waitFor();
+      await capture(page, `onyx-friends-${suffix}`);
+      await settings.click();
+      assert.equal(await page.getByRole("radio", { name: "Onyx", exact: true }).isChecked(), true);
+      await switchTheme(page, "Dark");
+      await context.close();
+    }
+    {
       const { context, page, fixture } = await openFixture(viewport);
       await page.getByRole("heading", { name: "All friends", exact: true }).waitFor();
       await keyboardFocus(page, 'input[aria-label="Find a friend"]');
@@ -537,6 +617,7 @@ try {
       await messageAction(own, "Edit message");
       const editDialog = page.getByRole("dialog", { name: "Edit message", exact: true });
       await editDialog.getByRole("textbox").fill("Found my headphones");
+      await capture(page, `message-edit-${suffix}`);
       await editDialog.getByRole("button", { name: "Save changes" }).click();
       await editDialog.waitFor({ state: "hidden" });
       await own.locator(".edited").waitFor();
@@ -567,6 +648,24 @@ try {
       await page.getByRole("dialog", { name: "Settings", exact: true }).waitFor();
       await inViewport(page.getByRole("button", { name: "Close", exact: true }), "Dialog close");
       await capture(page, `settings-${suffix}`);
+      await switchTheme(page, "Onyx");
+      await capture(page, `onyx-settings-${suffix}`);
+      await page.keyboard.press("Escape");
+      await page.getByRole("dialog").waitFor({ state: "hidden" });
+      assert.equal(await composer.inputValue(), "Keep my unsent draft");
+      await capture(page, `onyx-conversation-${suffix}`);
+      await messageAction(received, "Reply");
+      await page.locator(".reply-context").getByText("Replying to Nadia").waitFor();
+      await capture(page, `onyx-reply-${suffix}`);
+      await composer.press("Escape");
+      const sentReply = page.locator(".message").filter({ has: page.locator(".message-quote") });
+      await messageAction(sentReply, "Edit message");
+      await editDialog.getByRole("textbox").waitFor();
+      await capture(page, `onyx-edit-${suffix}`);
+      await escapeAndRestore(page, "Edit message", sentReply.getByRole("button", { name: "Edit message", exact: true }));
+      await messageAction(sentReply, "Delete message");
+      await deletion.waitFor();
+      await capture(page, `onyx-delete-${suffix}`);
       await context.close();
     }
     {
@@ -596,6 +695,12 @@ try {
       }), true, "Call controls stay together and visible without scrolling");
       assert.equal(await quality.isVisible(), !compact, "Selectors are inline in wide windows");
       await capture(page, `call-muted-${suffix}`);
+      await page.getByRole("button", { name: "Settings", exact: true }).click();
+      await switchTheme(page, "Onyx");
+      await page.keyboard.press("Escape");
+      await page.getByRole("dialog").waitFor({ state: "hidden" });
+      await inViewport(page.getByRole("button", { name: "Unmute", exact: true }), "Muted call survives a theme change");
+      await capture(page, `onyx-call-${suffix}`);
       if (compact) {
         await trigger.focus();
         await page.keyboard.press("Enter");
@@ -724,8 +829,21 @@ try {
       await dialog.getByRole("button", { name: "Change password", exact: true }).click();
       await dialog.getByRole("alert").filter({ hasText: "Current password incorrect" }).waitFor();
       await inViewport(dialog.getByRole("alert"), "Password error inside dialog");
+      const currentPassword = dialog.getByLabel("Current password", { exact: true });
+      await inViewport(currentPassword, "The incorrect password field remains visible");
+      await inViewport(dialog.getByRole("button", { name: "Change password", exact: true }), "Password retry");
+      assert.equal(await currentPassword.evaluate(input => input === document.activeElement &&
+        input.getAttribute("aria-invalid") === "true" && input.getAttribute("aria-describedby") === "password-error"), true);
       assert.equal(await page.locator(".error-banner").count(), 0, "Modal errors do not render behind the dialog");
       await capture(page, `settings-error-blocked-${suffix}`);
+      await switchTheme(page, "Onyx");
+      await currentPassword.scrollIntoViewIfNeeded();
+      await currentPassword.fill("corrected password");
+      assert.equal(await dialog.getByRole("alert").count(), 0, "Editing the invalid field clears its error");
+      await dialog.getByRole("button", { name: "Change password", exact: true }).click();
+      await dialog.getByRole("alert").filter({ hasText: "Current password incorrect" }).waitFor();
+      await capture(page, `onyx-password-error-${suffix}`);
+      await switchTheme(page, "Dark");
       await escapeAndRestore(page, "Settings", settings);
 
       const add = page.locator("button.add-friend");
