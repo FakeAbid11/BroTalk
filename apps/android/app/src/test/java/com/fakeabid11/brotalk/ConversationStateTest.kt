@@ -19,6 +19,24 @@ class ConversationStateTest {
         assertNull(state.retry(sent.id))
     }
 
+    @Test fun serverConfirmationWinsOnEitherSideOfTimeout() {
+        for (syncFirst in listOf(true, false)) {
+            val state = ConversationState()
+            state.draft.value = "sent once"
+            val item = state.beginSend()!!
+            state.draft.value = "unsent draft"
+            val server = message(item.id, 1)
+            if (syncFirst) state.receive(listOf(server))
+            state.failed(item.id, "timeout")
+            if (!syncFirst) state.receive(listOf(server))
+            assertTrue(state.pending.isEmpty())
+            assertNull(state.retry(item.id))
+            assertEquals("unsent draft", state.draft.value)
+            assertEquals(listOf(item.id), state.messages.value.map { it.text("id") })
+            assertEquals(item.id, state.confirmed?.id)
+        }
+    }
+
     @Test fun sendAndHistoryDoNotAdvanceConfirmedCatchupCursor() {
         val state = ConversationState()
         state.receive(listOf(message("a", 10)))

@@ -205,13 +205,18 @@ async function openFixture(viewport, mode = "friends") {
       microphoneSignal = signal;
       for (const reader of signalReaders) reader(signal);
     };
-    Object.defineProperty(navigator.mediaDevices, "enumerateDevices", { value: async () => [
+    window.__fixtureInputs = [
       { deviceId: "fixture-mic", kind: "audioinput", label: "Built-in microphone", groupId: "fixture" },
       { deviceId: "fixture-camera", kind: "videoinput", label: "Built-in camera", groupId: "fixture" },
-    ] });
+    ];
+    Object.defineProperty(navigator.mediaDevices, "enumerateDevices", { value: async () => [...window.__fixtureInputs] });
     Object.defineProperty(navigator.mediaDevices, "getUserMedia", { value: async (constraints) => {
       if (constraints.audio) {
+        if (constraints.audio.deviceId?.exact === "busy-headset") throw new Error("Fixture headset unavailable");
         const destination = audioContext.createMediaStreamDestination();
+        const input = destination.stream.getAudioTracks()[0];
+        const settings = input.getSettings.bind(input);
+        input.getSettings = () => ({ ...settings(), deviceId: "fixture-mic" });
         if (syntheticNoise) {
           // Both signals are generated locally; neither accesses a microphone or recording.
           const noise = audioContext.createBuffer(1, 48000, 48000);
@@ -487,6 +492,15 @@ try {
       await inViewport(page.locator(".composer"), "In-call message composer");
       await inViewport(page.getByLabel("Screen quality", { exact: true }), "Call options");
       await capture(page, `call-muted-${suffix}`);
+      const microphone = page.getByLabel("Microphone", { exact: true });
+      await page.waitForFunction(() => document.querySelector('select[aria-label="Microphone"]')?.value === "fixture-mic");
+      await page.evaluate(() => {
+        window.__fixtureInputs.push({ deviceId: "busy-headset", kind: "audioinput", label: "New headset", groupId: "fixture" });
+        navigator.mediaDevices.dispatchEvent(new Event("devicechange"));
+      });
+      await microphone.selectOption("busy-headset");
+      await page.getByText("Fixture headset unavailable", { exact: true }).waitFor();
+      assert.equal(await microphone.inputValue(), "fixture-mic", "Failed switch keeps the confirmed input selected");
       await context.close();
     }
     {

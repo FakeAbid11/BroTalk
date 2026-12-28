@@ -84,12 +84,14 @@ function IconButton({
   children,
   onClick,
   danger = false,
+  disabled = false,
   pressed,
 }: {
   title: string;
   children: ReactNode;
   onClick: () => void;
   danger?: boolean;
+  disabled?: boolean;
   pressed?: boolean;
 }) {
   return (
@@ -98,6 +100,7 @@ function IconButton({
       title={title}
       aria-label={title}
       aria-pressed={pressed}
+      disabled={disabled}
       onClick={onClick}
     >
       {children}
@@ -386,7 +389,6 @@ function CallView({
       if (!disposed && !ended.current) heartbeat.current = setTimeout(() => void beat(), 20000);
     };
     heartbeat.current = setTimeout(() => void beat(), 20000);
-    void navigator.mediaDevices.enumerateDevices().then((items) => { if (!disposed) setDevices(items); }).catch(() => {});
     return () => {
       disposed = true;
       clearTimeout(heartbeat.current);
@@ -394,6 +396,23 @@ function CallView({
       controller.current = null;
     };
   }, [call.id, call.status, me]);
+  useEffect(() => {
+    if (call.status !== "active") return;
+    // Browser labels and IDs can be withheld until capture permission succeeds.
+    let version = 0;
+    const refreshDevices = () => {
+      const request = ++version;
+      void navigator.mediaDevices.enumerateDevices().then((items) => {
+        if (request === version) setDevices(items.filter((item) => !!item.deviceId));
+      }).catch(() => {});
+    };
+    refreshDevices();
+    navigator.mediaDevices.addEventListener("devicechange", refreshDevices);
+    return () => {
+      version++;
+      navigator.mediaDevices.removeEventListener("devicechange", refreshDevices);
+    };
+  }, [call.id, call.status, media?.microphone.available, media?.camera]);
   useEffect(() => {
     if (!ended.current) void controller.current?.update(call);
   }, [call]);
@@ -500,7 +519,10 @@ function CallView({
           <select
             key={kind}
             aria-label={kind === "audioinput" ? "Microphone" : "Camera"}
-            defaultValue=""
+            {...(kind === "audioinput"
+              ? { value: devices.some((item) => item.kind === kind && item.deviceId === media?.microphoneDevice)
+                  ? media?.microphoneDevice || "" : "" }
+              : { defaultValue: "" })}
             onChange={(e) =>
               execute(() =>
                 controller.current!.switchDevice(kind, e.target.value),
@@ -547,6 +569,7 @@ function CallView({
         </IconButton>
         <IconButton
           pressed={!!media?.sharing}
+          disabled={!media?.sharing && !media?.canShare}
           title={media?.sharing ? "Stop sharing" : "Share screen"}
           onClick={() => execute(() => controller.current!.share(quality, fps))}
         >
@@ -948,8 +971,8 @@ export default function App() {
       conversations.current.merge(account, message.recipient, [saved]);
     } catch (e) {
       if (!isSessionCurrent(owner)) return;
-      conversations.current.failed(account, message.recipient, message, draftRevision);
-      if (selectedRef.current === message.recipient) setError((e as Error).message);
+      const failed = conversations.current.failed(account, message.recipient, message, draftRevision);
+      if (failed && selectedRef.current === message.recipient) setError((e as Error).message);
     }
     display(account, message.recipient);
   }

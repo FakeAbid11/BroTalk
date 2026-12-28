@@ -19,6 +19,12 @@ internal class ConversationState {
     var historyBusy = false
     var lastRead = ""
     fun merge(incoming: List<JSONObject>) {
+        // Sync may confirm a send before its HTTP response, or after a timeout.
+        // A later failure can only affect IDs that are still pending.
+        if (pending.isNotEmpty() && incoming.isNotEmpty()) {
+            val confirmedIds = incoming.mapTo(hashSetOf()) { it.text("id") }
+            pending.removeAll { it.id in confirmedIds }
+        }
         messages.value = (messages.value + incoming).associateBy { it.text("id") }.values
             .sortedWith(compareBy({ it.text("created_at") }, { it.text("id") }))
     }

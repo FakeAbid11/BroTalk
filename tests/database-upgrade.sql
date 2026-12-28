@@ -14,6 +14,7 @@ do $$ begin
 end $$;
 
 \ir ../supabase/migrations/202612100001_reliability.sql
+\ir ../supabase/migrations/202612280001_message_delivery.sql
 
 do $$
 declare reader uuid='90000000-0000-0000-0000-000000000002'; writer uuid='90000000-0000-0000-0000-000000000001';

@@ -34,6 +34,35 @@ if (
   )
 )
   throw new Error("Firebase Android package must be com.fakeabid11.brotalk");
+// Normal pushes only read project status. A manual recovery run can unpause
+// the configured project before checking the pooler and Auth endpoints.
+const projectUrl = `https://api.supabase.com/v1/projects/${e.SUPABASE_PROJECT_REF}`;
+const projectHeaders = { Authorization: `Bearer ${e.SUPABASE_ACCESS_TOKEN}` };
+async function projectStatus() {
+  const response = await fetch(projectUrl, { headers: projectHeaders, signal: AbortSignal.timeout(20000) });
+  if (!response.ok) throw new Error(`Cannot read Supabase project status (${response.status})`);
+  const { status } = await response.json();
+  if (!/^[A-Z_]{2,32}$/.test(status)) throw new Error("Unexpected Supabase project status");
+  console.log(`Supabase project status: ${status}`);
+  return status;
+}
+let status = await projectStatus();
+if (status === "INACTIVE") {
+  if (e.RESUME_SUPABASE !== "true" || e.GITHUB_EVENT_NAME !== "workflow_dispatch")
+    throw new Error("Supabase is paused. Run Verify and build manually with resume_supabase enabled.");
+  const resume = await fetch(projectUrl + "/restore", {
+    method: "POST", headers: projectHeaders, signal: AbortSignal.timeout(30000),
+  });
+  if (!resume.ok) throw new Error(`Supabase resume failed (${resume.status}). Check the project dashboard.`);
+  console.log("Requested resume of the paused project.");
+  status = "RESTORING";
+}
+const deadline = Date.now() + 8 * 60_000;
+while (["INACTIVE", "RESTORING", "COMING_UP", "RESTARTING", "ACTIVE_UNHEALTHY"].includes(status) && Date.now() < deadline) {
+  await new Promise((resolve) => setTimeout(resolve, 15_000));
+  status = await projectStatus();
+}
+if (status !== "ACTIVE_HEALTHY") throw new Error(`Supabase project is not ready (${status})`);
 const management = await fetch(
   `https://api.supabase.com/v1/projects/${e.SUPABASE_PROJECT_REF}/config/auth`,
   { headers: { Authorization: `Bearer ${e.SUPABASE_ACCESS_TOKEN}` } },
@@ -53,11 +82,26 @@ if (!pooler.ok)
 const poolerConfigs = await pooler.json();
 if (!poolerConfigs.some((config) => config.database_type === "PRIMARY" && config.connection_string))
   throw new Error("Supabase did not return a primary IPv4 connection pooler for deployment");
-const health = await fetch(`${e.SUPABASE_URL}/auth/v1/health`, {
-  headers: { apikey: e.SUPABASE_PUBLISHABLE_KEY },
-});
-if (!health.ok)
-  throw new Error(`Supabase publishable key rejected (${health.status})`);
+// A restored project may report ACTIVE_HEALTHY before its DNS record and
+// public Auth endpoint are available. Never retry a rejected credential.
+const authDeadline = Date.now() + 120_000;
+for (;;) {
+  try {
+    const health = await fetch(`${e.SUPABASE_URL}/auth/v1/health`, {
+      headers: { apikey: e.SUPABASE_PUBLISHABLE_KEY },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (health.ok) break;
+    if (![502, 503, 504].includes(health.status) || Date.now() >= authDeadline)
+      throw new Error(`Supabase Auth health check failed (${health.status})`);
+  } catch (error) {
+    const temporary = error.name === "TimeoutError" ||
+      ["ENOTFOUND", "EAI_AGAIN", "ECONNRESET", "ETIMEDOUT"].includes(error.cause?.code);
+    if (!temporary || Date.now() >= authDeadline) throw error;
+  }
+  console.log("Waiting for the public Supabase Auth endpoint.");
+  await new Promise((resolve) => setTimeout(resolve, 10_000));
+}
 const base64 = (value) =>
   Buffer.from(JSON.stringify(value)).toString("base64url");
 const now = Math.floor(Date.now() / 1000);

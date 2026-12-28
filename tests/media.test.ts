@@ -109,7 +109,7 @@ function fakeLiveKit(connectWait: Promise<void> = Promise.resolve()) {
         this.cameras = this.cameras.filter((camera) => camera !== value);
       },
     };
-    constructor(_options?: unknown) { super(); rooms.push(this); resolveCreated(this); }
+    constructor(readonly options: { adaptiveStream: boolean }) { super(); rooms.push(this); resolveCreated(this); }
     async connect() { await connectWait; this.connected = true; }
     async disconnect() { this.connected = false; }
   }
@@ -228,6 +228,8 @@ test("late fallback connection after hangup cannot publish microphone audio", { 
 
 test("failed microphone replacement retains the previous input for an explicit unmute retry", async (t) => {
   const first = track("audio"), second = track("audio"), fake = fakeLiveKit();
+  first.getSettings = () => ({ deviceId: "first" });
+  second.getSettings = () => ({ deviceId: "second" });
   let capture = first;
   t.mock.method(devices, "getUserMedia", async () => stream(capture));
   t.mock.method(globalThis, "fetch", async () => Response.json({ url: "wss://example.invalid", token: "test" }));
@@ -238,6 +240,7 @@ test("failed microphone replacement retains the previous input for an explicit u
     capture = second;
     fake.rooms[0].failNextPublish = true;
     await assert.rejects(media.switchDevice("audioinput", "second"), /Publishing microphone failed/);
+    assert.equal(state.microphoneDevice, "first");
     assert.equal(first.readyState, "live");
     assert.equal(first.enabled, false);
     assert.equal(second.readyState, "ended");
@@ -451,10 +454,41 @@ test("disconnect during fallback publication retries instead of reporting a dead
   } finally { media.stop(); }
 });
 
+test("sharing waits for microphone permission and a usable connection before opening the picker", async (t) => {
+  const permission = pending(), fake = fakeLiveKit();
+  t.mock.method(devices, "getUserMedia", () => permission.promise);
+  const picker = t.mock.method(devices, "getDisplayMedia", async () => stream(track("video")));
+  t.mock.method(globalThis, "fetch", async () => Response.json({ url: "wss://example.invalid", token: "test" }));
+  let state!: MediaState;
+  const media = new CallMedia({ ...call, transport: "livekit" }, "me", (next) => { state = next; }, async () => fake.sdk);
+  try {
+    const starting = media.start();
+    await assert.rejects(media.share("1080p", 30), /Wait for the call/);
+    assert.equal(picker.mock.callCount(), 0);
+    permission.resolve(stream(track("audio")));
+    await starting;
+    assert.equal(state.canShare, true);
+    assert.equal(fake.rooms[0].options.adaptiveStream, false, "raw MediaStreams cannot signal SDK element visibility");
+    const camera = track("video"), screen = track("video");
+    fake.rooms[0].emit("trackSubscribed", { mediaStreamTrack: camera }, { source: "camera" });
+    fake.rooms[0].emit("trackSubscribed", { mediaStreamTrack: screen }, { source: "screen" });
+    assert.deepEqual(state.remote.getVideoTracks(), [camera]);
+    assert.deepEqual(state.screen.getVideoTracks(), [screen]);
+    assert.equal(state.receivingScreen, true);
+    await media.share("1080p", 30);
+    assert.equal(picker.mock.callCount(), 1);
+    assert.equal(state.sharing, true);
+  } finally { media.stop(); }
+});
+
 test("screen permission completing after hang-up cannot leave capture running", async (t) => {
   const permission = pending(), video = track("video"), audio = track("audio");
   t.mock.method(devices, "getDisplayMedia", () => permission.promise);
-  const media = new CallMedia(call, "me", () => {});
+  t.mock.method(devices, "getUserMedia", async () => stream(track("audio")));
+  t.mock.method(globalThis, "fetch", async () => Response.json({ url: "wss://example.invalid", token: "test" }));
+  const fake = fakeLiveKit();
+  const media = new CallMedia({ ...call, transport: "livekit" }, "me", () => {}, async () => fake.sdk);
+  await media.start();
   const sharing = media.share("1080p", 30);
   media.stop();
   permission.resolve(stream(video, audio));
@@ -466,8 +500,16 @@ test("screen permission completing after hang-up cannot leave capture running", 
 test("a failed screen-share announcement releases both screen and audio capture", async (t) => {
   const video = track("video"), audio = track("audio");
   t.mock.method(devices, "getDisplayMedia", async () => stream(video, audio));
-  const media = new CallMedia(call, "me", () => {});
+  t.mock.method(devices, "getUserMedia", async () => stream(track("audio")));
+  t.mock.method(globalThis, "fetch", async (_url: string | URL | Request, init?: RequestInit) => {
+    if (JSON.parse(init!.body as string).action === "call_media") throw new Error("Network unavailable");
+    return Response.json({ url: "wss://example.invalid", token: "test" });
+  });
+  const fake = fakeLiveKit(), states: MediaState[] = [];
+  const media = new CallMedia({ ...call, transport: "livekit" }, "me", (next) => states.push(next), async () => fake.sdk);
+  await media.start();
   await assert.rejects(media.share("1080p", 30), /Network unavailable/);
+  assert.equal(states.some((state) => state.sharing), false);
   assert.equal(video.readyState, "ended");
   assert.equal(audio.readyState, "ended");
   media.stop();

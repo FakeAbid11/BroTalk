@@ -12,6 +12,28 @@ do $$ declare a uuid='00000000-0000-0000-0000-000000000001'; b uuid='00000000-00
  perform public.command(a,'send',jsonb_build_object('peer',b,'id','10000000-0000-0000-0000-000000000001','body','Hello বাংলা'));
  perform public.command(a,'send',jsonb_build_object('peer',b,'id','10000000-0000-0000-0000-000000000001','body','Hello বাংলা'));
  if (select count(*) from public.messages)<>1 then raise exception 'Message retry duplicated'; end if;
+ if has_function_privilege('authenticated','public.send_message(uuid,jsonb)','EXECUTE')
+  or has_function_privilege('anon','public.send_message(uuid,jsonb)','EXECUTE')
+  or not has_function_privilege('service_role','public.send_message(uuid,jsonb)','EXECUTE')
+ then raise exception 'Delivery metadata must be restricted to the service'; end if;
+ declare
+  request_body jsonb := jsonb_build_object('peer',b,'id','10000000-0000-0000-0000-000000000003','body','Notify once');
+  first_send jsonb; retry jsonb; reply jsonb; after_page jsonb;
+ begin
+  -- Simulate a backwards clock and send in both directions with descending UUIDs.
+  update public.messages set created_at=clock_timestamp()+interval '1 hour' where sender=a;
+  first_send := public.send_message(a,request_body);
+  retry := public.send_message(a,request_body);
+  if first_send->'inserted' is distinct from 'true'::jsonb or retry->'inserted' is distinct from 'false'::jsonb
+    or first_send->'message' is distinct from retry->'message'
+    or public.command(a,'send',request_body) is distinct from first_send->'message'
+  then raise exception 'Message replay changed the response or repeated delivery'; end if;
+  reply := public.command(b,'send',jsonb_build_object('peer',a,'id','10000000-0000-0000-0000-000000000002','body','Reply'));
+  after_page := public.command(b,'messages',jsonb_build_object('peer',a,'after',first_send->'message'->>'created_at','after_id',request_body->>'id'));
+  if after_page is distinct from jsonb_build_array(reply)
+     or (first_send->'message'->>'created_at')::timestamptz <= (select created_at from public.messages where id='10000000-0000-0000-0000-000000000001')
+  then raise exception 'Conversation timestamp failed to advance across senders'; end if;
+ end;
  c=public.command(a,'call_start',jsonb_build_object('peer',b,'kind','voice','id','50000000-0000-0000-0000-000000000001'));
  if c->>'id' is distinct from '50000000-0000-0000-0000-000000000001' then raise exception 'Owned call UUID was not retained'; end if;
  if public.command(a,'call_start',jsonb_build_object('peer',b,'kind','voice','id',c->>'id')) is distinct from c then raise exception 'Call start retry created or changed a call'; end if;

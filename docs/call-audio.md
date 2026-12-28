@@ -2,7 +2,13 @@
 
 BroTalk v0.1.7 adds an on-device RNNoise model to reduce microphone background noise on Android and Windows. Speech quality depends on each microphone and environment.
 
-**AI noise suppression** is enabled by default. Android exposes the switch under **More** in an active call. Windows exposes it beside the call controls. Each device remembers its setting for subsequent calls. Switching it off bypasses RNNoise and keeps basic microphone processing, including echo cancellation and automatic microphone level adjustment. Android also retains its platform noise suppression while AI filtering is active; Windows requests that the browser disable basic noise suppression while RNNoise is active.
+**AI noise suppression** is on by default. Each device remembers your choice across calls and app restarts.
+
+- On Android v0.1.8 and its preview, open **Settings → Audio** or use the switch above the active call controls. Both switches change the same setting. If you minimize a call and change it in Settings, the microphone filter updates during that call.
+- On Android v0.1.7, expand an active call and tap **More**. The switch is below **Speaker**.
+- On Windows, look beside the active call controls.
+
+Switching it off bypasses RNNoise and keeps basic microphone processing, including echo cancellation and automatic microphone level adjustment. Android also retains its platform noise suppression while AI filtering is active. Windows requests that the browser disable basic noise suppression while RNNoise is active.
 
 The filter processes microphone audio locally before transmission. There is no extra voice-upload service or model download during a call. Windows ships the WebAssembly model inside its local worklet; Android ships native libraries for its supported architectures. The status distinguishes an active AI filter from startup, a basic-filter fallback, and an intentionally disabled AI filter. If the AI processor cannot load or support the capture format, the call uses basic microphone processing and displays that state.
 

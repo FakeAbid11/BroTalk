@@ -1,9 +1,9 @@
-BroTalk v0.1.7 reduces microphone background noise on Android and Windows and rounds the corners of Android call video. You can install the signed Android APK (version code 8) over your existing app.
+BroTalk v0.1.8 improves calling and message delivery on Windows and Android. Install the signed Android APK (version code 10) over v0.1.7 or the preview to keep your settings.
 
-- Android's main call video frame has 12 dp rounded corners and its local preview has 8 dp rounded corners.
-- **AI noise suppression** uses RNNoise on your device and is on by default. During a call, open **More** on Android or use the switch beside the call controls on Windows. Each device remembers your choice. Basic microphone processing stays active when you turn the filter off.
-- Call status shows filter startup, active processing, basic fallback, or an intentionally disabled filter.
-- Windows keeps shared device audio on its separate track. Android filters microphone samples before mixing optional shared device audio.
+- **Android calls** can be answered again after a temporary network failure if the caller is still ringing. Ending a call during startup also cleans up a delayed connection.
+- **Android video** keeps the visible picture rounded in Fit and Fill. You can change **AI noise suppression** from **Settings → Audio** or directly above the in-call controls. The filter runs on your device and remembers your choice.
+- **Windows calls** handle incoming video over LiveKit and wait for a usable connection before sharing a screen. The microphone menu refreshes when you connect a headset and reflects the working input after a failed switch.
+- **Messages** keep their order when both friends send at once. Confirmation from the server clears pending retries, and retrying a saved message no longer triggers an extra push notification.
 
 GitHub Actions builds and tests both apps. [Physical device checks](https://github.com/FakeAbid11/BroTalk/blob/main/docs/verification.md) are still pending for speech quality, mute behavior, live video corners, latency, CPU and battery use, and shared audio.
 
@@ -18,7 +18,7 @@ Screen capture quality and audio sharing depend on operating-system support, dev
 
 Android 10+ offers optional device-audio capture during screen sharing. Only apps permitting playback capture can be heard. Device audio is mixed with the microphone channel, so muting also mutes shared audio. Windows microphone mute leaves separately shared screen audio playing. Android 8/9 can share screen video only.
 
-Stored text messages use transport encryption and participant access policies; stored chat is not end-to-end encrypted. Direct media is encrypted by WebRTC. LiveKit fallback uses standard encrypted transport.
+Stored text messages use transport encryption and participant access policies. Stored chat is not end-to-end encrypted. Direct media is encrypted by WebRTC. LiveKit fallback uses standard encrypted transport.
 
 The Windows installer is not Authenticode-signed and may trigger an unknown-publisher prompt. No paid Windows certificate is included. Android updates use the same app signing key.
 

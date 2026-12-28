@@ -42,7 +42,7 @@ internal class CallCoordinator(
     private var operation: Job? = null
     private var generation = 0L
     private var remoteOwned = false
-    private val cleanupStarted = mutableSetOf<String>()
+    private var startInFlight = false
     private var lastHeartbeat = 0L
     private val worker = scope.launch { for (command in commands) command() }
 
@@ -54,14 +54,17 @@ internal class CallCoordinator(
         // acceptance succeeds; another device may win the same ringing call.
         ownedId = body.text("id")
         remoteOwned = action == "call_start"
+        startInFlight = remoteOwned
         if (remoteOwned) ownedId.takeIf(String::isNotEmpty)?.let(saveMarker)
         operation = scope.launch {
             try {
                 val result = withTimeout(10_000) { request(action, body) as JSONObject }
                 enqueue {
+                    startInFlight = false
                     remoteOwned = true
                     saveMarker(result.text("id"))
                     if (closed || version != generation || !session.isCurrent()) {
+                        // A previous End can have succeeded while the call row was still absent.
                         cleanup(result.text("id"))
                     } else {
                         ownedId = result.text("id")
@@ -71,14 +74,14 @@ internal class CallCoordinator(
                     }
                 }
             } catch (cancelled: CancellationException) {
-                if (cancelled is TimeoutCancellationException) enqueue {
-                    fail("The call request timed out", body.text("id"), notifyServer = action != "call_accept")
-                }
-                else enqueue { if (!closed) endNow(body.text("id"), notifyServer = action != "call_accept") }
-            } catch (error: Exception) {
                 enqueue {
-                    fail(error.message ?: "Call unavailable", body.text("id"), notifyServer = action != "call_accept")
+                    if (session.isCurrent()) {
+                        val reason = if (cancelled is TimeoutCancellationException) "The call request timed out" else "Call interrupted"
+                        startupFailed(reason)
+                    } else endNow(ownedId, notifyServer = false, preserveMarker = true)
                 }
+            } catch (error: Exception) {
+                enqueue { startupFailed(error.message ?: "Call unavailable") }
             }
         }
     }
@@ -137,34 +140,59 @@ internal class CallCoordinator(
     fun end(id: String = ownedId) = enqueue { endNow(id) }
     fun sessionEnded() = enqueue {endNow(ownedId,notifyServer=false,preserveMarker=true)}
 
-    private fun fail(message: String, id: String, notifyServer: Boolean = true) {
-        if (closed) return
+    private fun startupFailed(message: String) {
+        val wasStarting = startInFlight
+        startInFlight = false
+        if (!session.isCurrent()) {
+            endNow(ownedId, notifyServer = false, preserveMarker = true)
+            return
+        }
+        if (closed) {
+            // Even a failed response may have committed after the first End.
+            if (wasStarting) cleanup(ownedId)
+            return
+        }
+        if (remoteOwned) return fail(message, ownedId)
+        // A rejected or interrupted answer confers no ownership. Release this
+        // service, then let the next snapshot decide if Accept is still available.
         reportError(message)
-        CallAlerts.actionFailed(id)
-        endNow(id, notifyServer = notifyServer)
+        endNow(ownedId, notifyServer = false, releaseAnswer = true)
+        CallAlerts.hint()
     }
 
-    private fun endNow(id: String, notifyServer: Boolean = true, preserveMarker: Boolean = false) {
+    private fun fail(message: String, id: String) {
+        if (closed) return
+        reportError(message)
+        endNow(id)
+    }
+
+    private fun endNow(id: String, notifyServer: Boolean = true, preserveMarker: Boolean = false, releaseAnswer: Boolean = false) {
         if (closed) return
         closed = true
-        if(session.isCurrent()) CallRuntime.notice = "Call ended"
+        if (session.isCurrent() && !releaseAnswer) CallRuntime.notice = "Call ended"
         generation++
         poll?.cancel()
         // Keep a pending Start response alive long enough to clean its returned ID.
         media?.stop()
         media = null
         call = null
-        CallRuntime.dismissed += id
-        CallAlerts.actionSucceeded(id)
+        if (releaseAnswer) CallAlerts.actionFailed(id)
+        else {
+            if (id !in CallRuntime.dismissed) CallRuntime.dismissed += id
+            CallAlerts.actionSucceeded(id)
+        }
         if (notifyServer && remoteOwned && id.isNotEmpty()) cleanup(id)
         else if (!preserveMarker) saveMarker(null)
         finished()
     }
 
     private fun cleanup(id: String) {
-        if (id.isEmpty() || !cleanupStarted.add(id)) return
-        CallRuntime.dismissed += id
-        CallRuntime.cleanup(scope, session, id, request) { saveMarker(null) }
+        if (id.isEmpty()) return
+        if (id !in CallRuntime.dismissed) CallRuntime.dismissed += id
+        // Capture this before the request. A response to an early End must
+        // never erase the recovery marker for a later successful Start.
+        val finalAttempt = !startInFlight
+        CallRuntime.cleanup(scope, session, id, request) { if (finalAttempt) saveMarker(null) }
     }
 
     /** Service destruction closes capture even when Android removes the task. */

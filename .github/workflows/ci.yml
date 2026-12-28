@@ -3,6 +3,12 @@ on:
   push:
     branches: [feat/brotalk-v1, "fix/**", "codex/**", main]
   workflow_dispatch:
+    inputs:
+      resume_supabase:
+        description: Resume the existing Supabase project if paused for inactivity
+        required: false
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -34,14 +40,14 @@ jobs:
           retention-days: 3
   checks:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 23
     services:
       postgres:
         image: postgres:17
         env:
           POSTGRES_PASSWORD: test-only
         ports: ["5432:5432"]
-        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
     env:
       PGPASSWORD: test-only
       VITE_SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -53,10 +59,13 @@ jobs:
           node-version: "22"
           cache: npm
       - run: npm ci
+      - name: Check release metadata on stable builds
+        run: node scripts/release-version.mjs
       - run: npm test
       - name: Verify hosted service configuration
         run: node scripts/preflight.mjs
         env:
+          RESUME_SUPABASE: ${{ github.event_name == 'workflow_dispatch' && inputs.resume_supabase }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
           SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
@@ -94,6 +103,7 @@ jobs:
             fi
           done
           psql -h localhost -U postgres -v ON_ERROR_STOP=1 -f tests/database.sql
+          bash tests/database-concurrency.sh
       - uses: denoland/setup-deno@v2
         if: ${{ !cancelled() }}
         with:
@@ -129,6 +139,17 @@ jobs:
           retention-days: 3
       - run: npx tauri build
         working-directory: apps/windows
+      - name: Verify Windows installer version
+        shell: pwsh
+        run: |
+          $version = (Get-Content -Raw apps/windows/src-tauri/tauri.conf.json | ConvertFrom-Json).version
+          $installers = @(Get-ChildItem apps/windows/src-tauri/target/release/bundle/nsis/*-setup.exe)
+          if ($installers.Count -ne 1 -or $installers[0].Name -ne "BroTalk_${version}_x64-setup.exe") {
+            throw "Unexpected Windows installer name for $version"
+          }
+          $info = $installers[0].VersionInfo
+          $actual = "$($info.FileMajorPart).$($info.FileMinorPart).$($info.FileBuildPart)"
+          if ($actual -ne $version.Split('-')[0]) { throw "Installer version $actual does not match $version" }
       - uses: actions/upload-artifact@v4
         with:
           name: brotalk-windows
@@ -164,6 +185,8 @@ jobs:
           printf '%s' "$GOOGLE_SERVICES_JSON" > apps/android/app/google-services.json
           node scripts/signing.mjs decrypt ci/android-signing.enc.json apps/android/app/brotalk.jks
       - run: gradle -p apps/android testReleaseUnitTest lintRelease assembleRelease --no-daemon
+      - name: Verify Android APK version
+        run: node scripts/release-version.mjs --android apps/android/app/build/outputs/apk/release
       - uses: actions/upload-artifact@v4
         if: always()
         with:

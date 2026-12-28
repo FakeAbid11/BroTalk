@@ -68,3 +68,29 @@ test("an initially empty conversation still has a confirmed forward cursor", () 
   assert.equal(state.get("me", "alice").initialized, true);
   assert.ok(state.get("me", "alice").cursor);
 });
+
+test("sync wins even when the original send times out after confirmation", () => {
+  const state = new Conversations(), saved = message("same-id", "Delivered");
+  const pending = { ...saved, pending: true };
+  state.merge("me", "alice", [pending]);
+  const conversation = state.get("me", "alice");
+  state.confirmed("me", "alice", [saved]);
+  assert.equal(state.failed("me", "alice", pending, conversation.draftRevision), false);
+  assert.deepEqual(conversation.messages, [saved]);
+  assert.equal(conversation.draft, "");
+  assert.equal(conversation.cursor?.id, saved.id);
+});
+
+test("late sync clears only an untouched draft restored by failure", () => {
+  for (const edited of [false, true]) {
+    const state = new Conversations(), saved = message("same-id", "Delivered");
+    const conversation = state.get("me", "alice");
+    state.merge("me", "alice", [{ ...saved, pending: true }]);
+    assert.equal(state.failed("me", "alice", saved, conversation.draftRevision), true);
+    assert.equal(conversation.draft, saved.body);
+    if (edited) state.draft("me", "alice", "New thought");
+    state.confirmed("me", "alice", [saved]);
+    assert.deepEqual(conversation.messages, [saved]);
+    assert.equal(conversation.draft, edited ? "New thought" : "");
+  }
+});

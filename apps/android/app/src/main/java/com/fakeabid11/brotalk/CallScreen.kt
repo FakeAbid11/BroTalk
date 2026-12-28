@@ -2,11 +2,13 @@ package com.fakeabid11.brotalk
 
 import android.Manifest
 import android.app.Activity
+import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Outline
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.view.View
+import android.view.ViewGroup.LayoutParams
 import android.view.ViewOutlineProvider
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -37,10 +39,11 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
-import io.livekit.android.renderer.SurfaceViewRenderer
+import io.livekit.android.renderer.TextureViewRenderer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import livekit.org.webrtc.RendererCommon.ScalingType
 import org.json.JSONObject
 import java.time.Instant
 
@@ -50,12 +53,11 @@ private val CallSecondary = BroTalkColors.Secondary
 private val CallAccent = BroTalkColors.Accent
 private val CallDanger = BroTalkColors.Danger
 private val CallSharing = BroTalkColors.Positive
-private val CallVideoCornerRadius = 12.dp
-private val CallPreviewCornerRadius = 8.dp
+private val CallVideoCornerRadius = 16.dp
+private val CallPreviewCornerRadius = 12.dp
 
 private enum class CallSheet { More, Share }
 private class CallLifetime { var alive = true }
-private class RendererBinding { var release: (() -> Unit)? = null }
 private data class ShareRequest(val engine: CallEngine, val width: Int, val fps: Int, val deviceAudio: Boolean)
 
 /** Remains mounted for the whole call, including while only the compact bar is visible. */
@@ -113,14 +115,13 @@ internal fun CallHost(
     // These launchers intentionally live outside the full screen and sheet branches.
     val acceptPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         if (accepting && lifetime.alive && session.isCurrent() && !ending && latestStatus == "ringing" && activity.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
-            val microphoneGranted = CallPermissions.granted(context, Manifest.permission.RECORD_AUDIO)
-            val cameraGranted = call.text("kind") != "video" || CallPermissions.granted(context, Manifest.permission.CAMERA)
-            if (microphoneGranted && cameraGranted) {
+            val missing = CallPermissions.missingReason(context, call.text("kind"))
+            if (missing == null) {
                 try { CallRuntime.request(context, session, "call_accept", obj("id" to id, "kind" to call.text("kind"))) }
                 catch (error: Exception) { reportError(error.message ?: "Call unavailable"); CallAlerts.actionFailed(id) }
             } else {
                 CallAlerts.actionFailed(id)
-                reportError(if (!microphoneGranted) "Microphone permission is required for calls" else "Camera permission is required for video calls")
+                reportError(missing)
             }
         } else CallAlerts.actionFailed(id)
         accepting = false
@@ -162,10 +163,7 @@ internal fun CallHost(
         accepting = true
         CallAlerts.actionStarted(id)
         try {
-            acceptPermission.launch(
-                if (call.text("kind") == "video") arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
-                else arrayOf(Manifest.permission.RECORD_AUDIO)
-            )
+            acceptPermission.launch(CallPermissions.required(call.text("kind")))
         } catch (error: Exception) {
             accepting = false
             CallAlerts.actionFailed(id)
@@ -289,7 +287,17 @@ internal fun CallHost(
                     // without letting controls or errors consume the video stage.
                     val controlsMaxHeight = maxHeight * .6f
                     Column(Modifier.fillMaxSize()) {
-                        CallVideoStage(current, name, fillCamera, Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp))
+                        key(current, current?.transport, current?.renderVersion) {
+                            val video = current?.takeIf { it.canRenderVideo }
+                            CallVideoStage(
+                                name = name,
+                                showPreview = video?.camera == true,
+                                remoteSharing = video?.remoteSharing == true,
+                                fillCamera = fillCamera,
+                                modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp),
+                                attach = if (video != null) video::attach else null,
+                            )
+                        }
                         Column(Modifier.fillMaxWidth().heightIn(max = controlsMaxHeight).verticalScroll(rememberScrollState())) {
                             if (current?.sharing == true) {
                                 Row(
@@ -310,7 +318,12 @@ internal fun CallHost(
                             current?.error?.takeIf { it.isNotEmpty() }?.let { message ->
                                 Text(message, color = BroTalkColors.ErrorText, style = MaterialTheme.typography.bodySmall, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp))
                             }
-                            BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 16.dp)) {
+                            NoiseSuppressionSwitch(
+                                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp),
+                                engine = current,
+                                enabled = enabled,
+                            )
+                            BoxWithConstraints(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 16.dp)) {
                                 val columns = if (maxWidth / LocalDensity.current.fontScale < 336.dp) 3 else 5
                                 val controlWidth = (maxWidth - 8.dp * (columns - 1)) / columns
                                 FlowRow(
@@ -355,21 +368,6 @@ internal fun CallHost(
                         Icon(if (current.speaker) Icons.Default.VolumeUp else Icons.Default.Hearing, null, tint = CallSecondary)
                         Text("Speaker", modifier = Modifier.weight(1f).padding(horizontal = 16.dp))
                         Switch(checked = current.speaker, onCheckedChange = { if (isCurrent(current)) current.toggleSpeaker() }, enabled = enabled, modifier = Modifier.semantics { contentDescription = "Speaker" })
-                    }
-                    Row(Modifier.fillMaxWidth().heightIn(min = 72.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.GraphicEq, null, tint = CallSecondary)
-                        Column(Modifier.weight(1f).padding(horizontal = 16.dp)) {
-                            Text("AI noise suppression", style = MaterialTheme.typography.bodyLarge)
-                            Text(when (current.noiseSuppressionStatus) {
-                                NoiseSuppressionStatus.Active -> "Reducing microphone background noise"
-                                NoiseSuppressionStatus.Starting -> if (current.muted) "Ready when your microphone is on" else "Starting…"
-                                NoiseSuppressionStatus.Basic -> "AI unavailable · using basic processing"
-                                NoiseSuppressionStatus.Disabled -> "AI off · basic processing remains"
-                            }, color = CallSecondary, style = MaterialTheme.typography.bodySmall)
-                        }
-                        Switch(checked = current.noiseCancellationEnabled,
-                            onCheckedChange = { if (isCurrent(current)) current.setNoiseCancellation(it) },
-                            enabled = enabled, modifier = Modifier.semantics { contentDescription = "AI noise suppression" })
                     }
                     OutlinedButton(
                         onClick = { if (isCurrent(current)) current.flipCamera() },
@@ -498,13 +496,21 @@ private fun RingingCall(name: String, incoming: Boolean, video: Boolean, busy: B
 }
 
 @Composable
-private fun CallVideoStage(engine: CallEngine?, name: String, fillCamera: Boolean, modifier: Modifier) {
+internal fun CallVideoStage(
+    name: String,
+    showPreview: Boolean,
+    remoteSharing: Boolean,
+    fillCamera: Boolean,
+    modifier: Modifier,
+    attach: ((TextureViewRenderer, Boolean) -> (() -> Unit))?,
+) {
     BoxWithConstraints(modifier.clip(RoundedCornerShape(CallVideoCornerRadius)).background(Color.Black)) {
-        if (engine != null && !engine.isStopped) {
-            key(engine, engine.transport, engine.renderVersion, false, fillCamera, engine.remoteSharing) {
-                CallVideoSurface(engine, false, fillCamera && !engine.remoteSharing, Modifier.fillMaxSize(), CallVideoCornerRadius)
+        if (attach != null) {
+            val fill = fillCamera && !remoteSharing
+            key(fill) {
+                CallVideoSurface(attach, local = false, fill = fill, modifier = Modifier.align(Alignment.Center))
             }
-            if (engine.remoteSharing) {
+            if (remoteSharing) {
                 Surface(modifier = Modifier.align(Alignment.TopStart).padding(12.dp), color = CallPanelColor.copy(alpha = .92f), shape = RoundedCornerShape(8.dp)) {
                     Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Default.ScreenShare, null, tint = CallSharing, modifier = Modifier.size(24.dp))
@@ -512,15 +518,13 @@ private fun CallVideoStage(engine: CallEngine?, name: String, fillCamera: Boolea
                     }
                 }
             }
-            if (engine.camera) {
+            if (showPreview) {
                 val ratio = if (maxHeight < 240.dp) 4f / 3f else 3f / 4f
                 val previewWidth = (maxWidth * .28f).coerceIn(88.dp, 144.dp).coerceAtMost(maxHeight * .46f * ratio)
                 val previewHeight = previewWidth / ratio
                 val previewShape = RoundedCornerShape(CallPreviewCornerRadius)
                 Box(Modifier.align(Alignment.TopEnd).padding(12.dp).size(previewWidth, previewHeight).clip(previewShape).background(CallPanelColor).border(1.dp, BroTalkColors.Border, previewShape)) {
-                    key(engine, engine.transport, engine.renderVersion, true) {
-                        CallVideoSurface(engine, true, false, Modifier.fillMaxSize(), CallPreviewCornerRadius)
-                    }
+                    CallVideoSurface(attach, local = true, fill = true, modifier = Modifier)
                     Text("You", color = BroTalkColors.Text, style = MaterialTheme.typography.labelSmall, modifier = Modifier.align(Alignment.BottomStart).background(Color.Black.copy(alpha = .6f)).padding(horizontal = 8.dp, vertical = 4.dp))
                 }
             }
@@ -555,9 +559,18 @@ private fun CallAvatar(name: String, size: Dp) {
     BroTalkAvatar(name, size)
 }
 
+private class CallTexture(context: Context) : TextureViewRenderer(context) {
+    var detach: (() -> Unit)? = null
+}
+
 @Composable
-private fun CallVideoSurface(engine: CallEngine, local: Boolean, fillCamera: Boolean, modifier: Modifier, cornerRadius: Dp) {
-    val binding = remember { RendererBinding() }
+private fun CallVideoSurface(
+    attach: (TextureViewRenderer, Boolean) -> (() -> Unit),
+    local: Boolean,
+    fill: Boolean,
+    modifier: Modifier,
+) {
+    val cornerRadius = if (local) CallPreviewCornerRadius else CallVideoCornerRadius
     val radiusPx = with(LocalDensity.current) { cornerRadius.toPx() }
     val roundedOutline = remember(radiusPx) {
         object : ViewOutlineProvider() {
@@ -568,22 +581,23 @@ private fun CallVideoSurface(engine: CallEngine, local: Boolean, fillCamera: Boo
     }
     AndroidView(
         factory = { context ->
-            SurfaceViewRenderer(context).also { renderer ->
-                // The native video surface also needs its own clip, beyond Compose's frame.
+            CallTexture(context).also { renderer ->
+                // Let LiveKit measure Fit against the rotated frame. The outline must follow
+                // the picture itself, including when there are bars above or beside it.
+                renderer.layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT)
                 renderer.clipToOutline = true
-                // Native SurfaceView ordering must be set before attaching the renderer.
-                renderer.setZOrderMediaOverlay(local)
-                binding.release = engine.attach(renderer, local, fillCamera)
+                renderer.detach = attach(renderer, local)
+                renderer.setScalingType(if (fill) ScalingType.SCALE_ASPECT_FILL else ScalingType.SCALE_ASPECT_FIT)
             }
         },
+        onReset = null,
+        onRelease = { renderer ->
+            // The transport may already have disposed the old track.
+            runCatching { renderer.detach?.invoke() }
+            renderer.detach = null
+            renderer.release()
+        },
         update = { renderer -> renderer.outlineProvider = roundedOutline },
-        modifier = modifier,
+        modifier = if (fill) modifier.fillMaxSize() else modifier,
     )
-    DisposableEffect(binding) {
-        onDispose {
-            val release = binding.release
-            binding.release = null
-            runCatching { release?.invoke() }
-        }
-    }
 }

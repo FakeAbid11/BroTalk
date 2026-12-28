@@ -177,6 +177,129 @@ class ReliabilityInstrumentedTest {
         assertEquals(0,stops.get())
     }
 
+    @Test fun audioSettingsPersistAndControlTheSameFilterWhileTheCallIsMinimized() {
+        // Use the real microphone controller and filter preference without opening devices
+        // or joining a network. The service still owns and closes the actual engine.
+        val preferences = context.audioPreferences
+        val original = preferences.noiseSuppression.value
+        onMain {
+            preferences.setNoiseSuppression(true)
+            CallRuntime.mediaFactory = { app, call, session ->
+                object : OwnedCallMedia {
+                    override val engine = CallEngine(app, call.text("id"), false, false, session) {}
+                    override fun start(transport: String) {}
+                    override fun update(call: JSONObject) {}
+                    override fun stop() = engine.stop()
+                }
+            }
+        }
+        val switch = compose.onNodeWithText("AI noise suppression")
+        try {
+            remote = call().put("caller", "friend").put("callee", "actor")
+            scenario = ActivityScenario.launch(Intent(context, MainActivity::class.java))
+            compose.waitUntil(5_000) { compose.onAllNodesWithText("Accept").fetchSemanticsNodes().isNotEmpty() }
+            switch.assertDoesNotExist()
+            compose.onNodeWithText("Accept").performClick()
+            compose.waitUntil(5_000) { CallRuntime.coordinator?.media?.engine != null }
+            val engine = CallRuntime.coordinator!!.media!!.engine!!
+            switch.assertIsDisplayed().assertIsOn()
+            compose.onNodeWithText("Starting…").assertExists()
+            onMain { engine.toggleMute() }
+            compose.onNodeWithText("Ready when you unmute").assertIsDisplayed()
+            capture("call-noise-suppression")
+            switch.performClick().assertIsOff()
+            compose.waitUntil(5_000) { engine.noiseSuppressionStatus == NoiseSuppressionStatus.Disabled }
+            assertTrue(engine.muted)
+            assertFalse(AudioPreferences(context).noiseSuppression.value)
+
+            compose.onNodeWithContentDescription("Minimize call").performClick()
+            compose.onNodeWithContentDescription("Settings").performClick()
+            compose.onNodeWithText("Audio").assertIsDisplayed()
+            switch.assertIsDisplayed().assertIsOff().performClick().assertIsOn()
+            compose.waitUntil(5_000) { engine.noiseSuppressionStatus == NoiseSuppressionStatus.Starting }
+            assertTrue(engine.muted)
+            assertTrue(AudioPreferences(context).noiseSuppression.value)
+            capture("settings-audio")
+            compose.onNodeWithText("Done").performClick()
+            compose.onNodeWithText("Return to call · Bob").performClick()
+            switch.assertIsOn()
+            compose.onNodeWithText("Ready when you unmute").assertIsDisplayed()
+
+            onMain { CallRuntime.coordinator!!.end() }
+            compose.waitUntil(5_000) { CallRuntime.coordinator == null }
+            compose.onNodeWithContentDescription("Settings").performClick()
+            switch.assertIsOn().performClick().assertIsOff()
+            assertFalse(AudioPreferences(context).noiseSuppression.value)
+            scenario!!.recreate()
+            compose.onNodeWithContentDescription("Settings").performClick()
+            switch.assertIsOff()
+        } finally {
+            onMain { preferences.setNoiseSuppression(original) }
+        }
+    }
+
+    @Test fun unansweredAfterTemporaryNetworkErrorCanBeAcceptedAgain() {
+        remote = call().put("caller", "friend").put("callee", "actor")
+        val id = remote!!.text("id")
+        handler = { action, _ ->
+            when (action) {
+                "call_accept" -> throw java.io.IOException("Connection interrupted")
+                "snapshot" -> snapshot()
+                else -> JSONObject()
+            }
+        }
+        scenario = ActivityScenario.launch(Intent(context, MainActivity::class.java))
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Accept").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Accept").performClick()
+        compose.waitUntil(5_000) { "call_accept" in requests && CallRuntime.coordinator == null }
+        assertFalse(id in CallRuntime.dismissed)
+        assertFalse("call_end" in requests)
+        assertEquals(0, starts.get())
+        onMain { handler = null }
+        // The transient network error snackbar may cover the bottom controls.
+        compose.onNodeWithText("Accept").assertIsEnabled()
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        compose.waitUntil(5_000) { starts.get() == 1 }
+        assertEquals(2, requests.count { it == "call_accept" })
+        assertEquals("active", remote!!.text("status"))
+    }
+
+    @Test fun notificationEndBeforeStartCommitsClosesTheLateCall() {
+        val allowStart = CompletableDeferred<Unit>()
+        handler = { action, body ->
+            when (action) {
+                "call_start" -> {
+                    allowStart.await()
+                    call(body.text("id")).also { remote = it }
+                }
+                "call_end" -> {
+                    if (remote?.text("id") == body.text("id")) remote = null
+                    ended += body.text("id")
+                    JSONObject()
+                }
+                "snapshot" -> snapshot()
+                "messages" -> JSONArray()
+                else -> JSONObject()
+            }
+        }
+        launch(peer = true)
+        compose.onNodeWithContentDescription("Voice call").performClick()
+        compose.waitUntil(5_000) { "call_start" in requests }
+        val owner = CallRuntime.coordinator!!
+        val id = owner.ownedId
+        onMain {
+            context.startService(Intent(context, CallService::class.java).setAction("END")
+                .putExtra("actor", "actor").putExtra("revision", owner.session.revision).putExtra("call_id", id))
+        }
+        compose.waitUntil(5_000) { ended.size == 1 && CallRuntime.coordinator == null }
+        assertTrue(CallRuntime.markers(context).all().any { it.id == id })
+        allowStart.complete(Unit)
+        compose.waitUntil(5_000) { ended.size == 2 && CallRuntime.markers(context).all().none { it.id == id } }
+        assertEquals(listOf(id, id), ended.toList())
+        assertNull(remote)
+        assertEquals(0, starts.get())
+    }
+
     @Test fun competingDeviceAcceptanceDoesNotEndTheAcceptedCall() {
         remote=call().put("caller","friend").put("callee","actor")
         val id=remote!!.text("id")

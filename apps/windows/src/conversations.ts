@@ -5,6 +5,7 @@ export type Conversation = {
   messages: Message[];
   draft: string;
   draftRevision: number;
+  restoredDraftId?: string;
   more: boolean;
   initialized: boolean;
   cursor?: MessageCursor;
@@ -24,11 +25,17 @@ export class Conversations {
   clear() { this.accounts.clear(); }
   draft(account: string, peer: string, text: string) {
     const conversation = this.get(account, peer);
+    conversation.restoredDraftId = undefined;
     conversation.draft = text;
     conversation.draftRevision++;
   }
   merge(account: string, peer: string, messages: Message[]) {
     const conversation = this.get(account, peer);
+    // A timed-out send may already have committed. Only clear the draft we
+    // restored for that exact message, never text the user edited afterwards.
+    if (conversation.restoredDraftId && messages.some((item) =>
+      item.id === conversation.restoredDraftId && !item.pending && !item.failed))
+      this.draft(account, peer, "");
     conversation.messages = mergeMessages(conversation.messages, messages);
   }
   confirmed(account: string, peer: string, messages: Message[], initial = false) {
@@ -42,9 +49,14 @@ export class Conversations {
   }
   failed(account: string, peer: string, message: Message, clearedDraftRevision?: number) {
     const conversation = this.get(account, peer);
+    if (conversation.messages.some((item) => item.id === message.id && !item.pending && !item.failed))
+      return false;
     this.merge(account, peer, [{ ...message, pending: false, failed: true }]);
     // Preserve typing that happened after Send, including typing and clearing again.
-    if (clearedDraftRevision !== undefined && conversation.draftRevision === clearedDraftRevision && !conversation.draft)
+    if (clearedDraftRevision !== undefined && conversation.draftRevision === clearedDraftRevision && !conversation.draft) {
       this.draft(account, peer, message.body);
+      conversation.restoredDraftId = message.id;
+    }
+    return true;
   }
 }

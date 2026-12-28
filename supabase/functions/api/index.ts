@@ -2,6 +2,7 @@ import { createClient } from "npm:@supabase/supabase-js@2.89.0";
 import { AccessToken, RoomServiceClient } from "npm:livekit-server-sdk@2.15.0";
 import { SignJWT, importPKCS8, decodeJwt } from "npm:jose@6.1.3";
 import { internalEmail, password, username } from "./validation.ts";
+import { delivery, pushFailures, roomFailure } from "./delivery.ts";
 
 declare const EdgeRuntime: {
   waitUntil<T>(promise: Promise<T>): Promise<T>;
@@ -47,20 +48,25 @@ const authClient = () =>
   });
 async function livekitCleanup(call: Record<string, string>) {
   if (call.transport !== "livekit") return;
+  let failedRemovals = 0;
   try {
     const service = new RoomServiceClient(
       Deno.env.get("LIVEKIT_URL")!.replace("wss:", "https:"),
       Deno.env.get("LIVEKIT_API_KEY"),
       Deno.env.get("LIVEKIT_API_SECRET"),
     );
-    await Promise.allSettled(
+    const removals = await Promise.allSettled(
       [call.caller, call.callee].map((identity) =>
         service.removeParticipant(call.id, identity),
       ),
     );
+    failedRemovals = removals.filter((item) => item.status === "rejected").length;
     await service.deleteRoom(call.id);
-  } catch {
-    /* Already closed rooms are harmless. */
+  } catch (error) {
+    const status = roomFailure(error);
+    if (status !== null) {
+      console.error("LiveKit room cleanup failed", { status, failedRemovals });
+    }
   }
 }
 async function cleanupClosedRooms(user: string) {
@@ -102,9 +108,9 @@ async function push(
     firebaseToken = t.access_token;
     firebaseExpiry = Date.now() + 3000000;
   }
-  await Promise.all(
-    tokens.map(async (token: string) => {
-      await fetch(
+  const failures = await pushFailures(
+    tokens.map((token: string) =>
+      fetch(
         `https://fcm.googleapis.com/v1/projects/${sa.project_id}/messages:send`,
         {
           method: "POST",
@@ -123,9 +129,12 @@ async function push(
             },
           }),
         },
-      );
-    }),
+      )
+    ),
   );
+  if (Object.keys(failures).length) {
+    console.error("Firebase delivery failed", { type: data.type, failures });
+  }
 }
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers });
@@ -289,11 +298,10 @@ Deno.serve(async (req) => {
       await admin.auth.admin.signOut(token, "local");
       return Response.json({ ok: true }, { headers });
     }
-    const result = await rpc("command", {
-      p_actor: user.id,
-      p_action: action,
-      p_body: body,
-    });
+    const saved = action === "send"
+      ? await rpc("send_message", { p_actor: user.id, p_body: body })
+      : await rpc("command", { p_actor: user.id, p_action: action, p_body: body });
+    const { response: result, notify } = delivery(action, saved);
     if (action === "call_token") {
       if (result.transport !== "livekit")
         throw new Error("Fallback not active");
@@ -314,7 +322,7 @@ Deno.serve(async (req) => {
         { headers },
       );
     }
-    if (action === "send" || (action === "call_start" && result.status === "ringing")) {
+    if (notify) {
       const recipient = action === "send" ? body.peer : result.callee;
       const job = push(
         recipient,
@@ -329,11 +337,11 @@ Deno.serve(async (req) => {
         },
       );
       // Keep notification delivery alive after the API response without delaying chat.
-      if (typeof EdgeRuntime !== "undefined")
-        EdgeRuntime.waitUntil(
-          job.catch(() => console.error("Notification delivery failed")),
-        );
-      else await job.catch(() => {});
+      const handled = job.catch(() => console.error("Notification setup failed", {
+        type: action === "send" ? "message" : "call",
+      }));
+      if (typeof EdgeRuntime !== "undefined") EdgeRuntime.waitUntil(handled);
+      else await handled;
     }
     if (action === "call_end") await livekitCleanup(result);
     if (action === "block" || action === "remove")

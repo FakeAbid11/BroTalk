@@ -53,7 +53,7 @@ internal class MicrophoneNoiseSuppression(
 
     fun setEnabled(value: Boolean) {
         synchronized(lock) {
-            if (closed) return
+            if (closed || enabled == value) return
             enabled = value
             releaseDenoiser()
             failed = false
