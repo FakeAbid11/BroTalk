@@ -1,4 +1,5 @@
 import {
+  Fragment,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -20,15 +21,17 @@ import {
   MonitorUp,
   PhoneOff,
   Send,
-  ArrowLeft,
   Shield,
   X,
   Search,
   Check,
   Ban,
   Copy,
-  Headphones,
+  SlidersHorizontal,
+  Ellipsis,
+  AudioLines,
 } from "lucide-react";
+import { version } from "../../../package.json";
 import { isTauri } from "@tauri-apps/api/core";
 import {
   activeCall,
@@ -69,6 +72,7 @@ function Avatar({ name, small = false }: { name: string; small?: boolean }) {
   return (
     <span
       className={`avatar ${small ? "small" : ""}`}
+      aria-hidden="true"
       style={{
         background: ["#45495e", "#3d514b", "#57494b", "#504b3e"][
           name.split("").reduce((sum, character) => sum + character.charCodeAt(0), 0) % 4
@@ -79,6 +83,21 @@ function Avatar({ name, small = false }: { name: string; small?: boolean }) {
     </span>
   );
 }
+
+const messageTime = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
+const messageDay = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
+function messageHeading(previous: Message | undefined, message: Message) {
+  const current = new Date(message.created_at);
+  if (!Number.isFinite(current.getTime())) return { grouped: false, time: "", day: "" };
+  const before = previous && new Date(previous.created_at);
+  const showDay = before?.toDateString() !== current.toDateString();
+  const elapsed = before ? current.getTime() - before.getTime() : 0;
+  const grouped = previous && !showDay && previous.sender === message.sender &&
+    !previous.pending && !previous.failed && !message.pending && !message.failed &&
+    elapsed >= 0 && elapsed < 300_000;
+  return { grouped, time: messageTime.format(current), day: showDay ? messageDay.format(current) : "" };
+}
+
 function IconButton({
   title,
   children,
@@ -149,22 +168,38 @@ function Modal({
       </dialog>
   );
 }
+function DialogError({ message }: { message: string }) {
+  const alert = useRef<HTMLParagraphElement>(null);
+  useLayoutEffect(() => {
+    if (message) alert.current?.scrollIntoView({ block: "nearest" });
+  }, [message]);
+  return message ? <p ref={alert} role="alert" className="form-error">{message}</p> : null;
+}
 function Auth({ onLogin }: { onLogin: () => void }) {
   const [mode, setMode] = useState("login"),
     [name, setName] = useState(""),
     [pass, setPass] = useState(""),
     [code, setCode] = useState(""),
     [error, setError] = useState(""),
-    [busy, setBusy] = useState(false);
+    [busy, setBusy] = useState(false),
+    [resetDone, setResetDone] = useState(false);
+  function changeMode(next: string) {
+    setMode(next);
+    setError("");
+    setCode("");
+    setResetDone(false);
+    if (next === "bootstrap") setName("FakeAbid");
+  }
   async function submit(e: FormEvent) {
     e.preventDefault();
     setBusy(true);
     setError("");
+    setResetDone(false);
     try {
       await authenticate(mode, { username: name, password: pass, code });
       if (mode === "reset") {
-        setMode("login");
-        setError("Password reset. You can log in now.");
+        changeMode("login");
+        setResetDone(true);
       } else onLogin();
     } catch (e) {
       setError((e as Error).message);
@@ -179,17 +214,10 @@ function Auth({ onLogin }: { onLogin: () => void }) {
           <BrandMark />
           <strong>BroTalk</strong>
         </div>
-        <h1>
-          Your people
-          <br />
-          One conversation away
-        </h1>
-        <p>
-          A quiet place for your friends. Chat, call, and share what’s on your
-          screen.
-        </p>
+        <h1>Private conversations<br />with friends</h1>
+        <p>Send a message, start a call or share your screen</p>
         <div className="auth-note">
-          <span className="status-dot" /> Private by invitation
+          <UserPlus aria-hidden="true" /> New accounts need an invitation code
         </div>
       </div>
       <section className="auth-card">
@@ -197,7 +225,7 @@ function Auth({ onLogin }: { onLogin: () => void }) {
           {mode === "login"
             ? "Log in to BroTalk"
             : mode === "register"
-              ? "Join your friends"
+              ? "Create your account"
               : mode === "bootstrap"
                 ? "Set up your owner account"
                 : "Reset your password"}
@@ -206,7 +234,7 @@ function Auth({ onLogin }: { onLogin: () => void }) {
           {mode === "login"
             ? "Use your username and password"
             : mode === "register"
-              ? "Create an account with your invitation code"
+              ? "Use the invitation code you received"
               : mode === "bootstrap"
                 ? "Use your owner setup code to get started"
                 : "Use the reset code from your account owner"}
@@ -235,6 +263,7 @@ function Auth({ onLogin }: { onLogin: () => void }) {
               onChange={(e) => setPass(e.target.value)}
               required
             />
+            {mode !== "login" && <small className="muted">At least 10 characters</small>}
           </label>
           {mode !== "login" && (
             <label>
@@ -252,6 +281,7 @@ function Auth({ onLogin }: { onLogin: () => void }) {
               />
             </label>
           )}
+          {resetDone && <p role="status" className="success">Password reset. You can log in now.</p>}
           {error && (
             <p role="alert" className="form-error">
               {error}
@@ -275,25 +305,15 @@ function Auth({ onLogin }: { onLogin: () => void }) {
           )}
         </form>
         <div className="auth-links">
-          <button
-            onClick={() => {
-              setMode(mode === "login" ? "register" : "login");
-              setError("");
-            }}
-          >
+          <button disabled={busy} onClick={() => changeMode(mode === "login" ? "register" : "login")}>
             {mode === "login"
-              ? "Have an invitation? Create account"
+              ? "Create account"
               : "Back to log in"}
           </button>
           {mode === "login" && (
             <>
-              <button onClick={() => setMode("reset")}>Forgot password?</button>
-              <button
-                onClick={() => {
-                  setMode("bootstrap");
-                  setName("FakeAbid");
-                }}
-              >
+              <button disabled={busy} onClick={() => changeMode("reset")}>Forgot password?</button>
+              <button disabled={busy} className="owner-link" onClick={() => changeMode("bootstrap")}>
                 Owner setup
               </button>
             </>
@@ -329,6 +349,8 @@ function VideoPane({
     <video ref={ref} autoPlay playsInline muted={muted} className={className} />
   );
 }
+const compactCallQuery = window.matchMedia("(max-width: 1079px), (max-height: 699px)");
+
 function CallView({
   call,
   me,
@@ -362,7 +384,13 @@ function CallView({
     [accepting, setAccepting] = useState(false),
     [quality, setQuality] = useState("Auto"),
     [fps, setFps] = useState(30),
-    [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
+    [devices, setDevices] = useState<MediaDeviceInfo[]>([]),
+    [compact, setCompact] = useState(compactCallQuery.matches);
+  useEffect(() => {
+    const resize = () => setCompact(compactCallQuery.matches);
+    compactCallQuery.addEventListener("change", resize);
+    return () => compactCallQuery.removeEventListener("change", resize);
+  }, []);
   useEffect(() => {
     const expire = () => {
       ended.current = true;
@@ -423,7 +451,12 @@ function CallView({
     return () => clearTimeout(timeout);
   }, [call.id, call.status]);
   const execute = (fn: () => Promise<unknown>) =>
-    void fn().catch((e) => { if (!ended.current) onError(e.message); });
+    void fn().catch((e) => {
+      if (ended.current) return;
+      // Keep a failed device change visible in the app's error banner.
+      document.querySelector<HTMLElement>("#call-options:popover-open")?.hidePopover();
+      onError(e.message);
+    });
   if (call.status === "ringing")
     return (
       <div className="call-panel ringing">
@@ -462,11 +495,19 @@ function CallView({
         </div>
       </div>
     );
+  const suppression = media?.noiseSuppression;
+  const filterStatus = !suppression || suppression.status === "starting" ? "Starting…"
+    : !suppression.enabled ? "Off" : suppression.status === "ai" ? "On" : "Basic";
   return (
     <div className="call-panel">
       <div className="call-status">
         <span className={`status-dot ${media?.status.startsWith("Connected") ? "" : "pending"}`} />
         <span className="call-connection">{media?.status || "Starting call…"}</span>
+        <span className="microphone-status" role="status">
+          {media?.microphone.pending
+            ? (media.microphone.desiredMuted ? "Muting…" : "Unmuting…")
+            : media?.muted ? "Muted" : media?.microphone.available ? "Microphone on" : "Starting microphone…"}
+        </span>
         <span className="call-peer">{name}</span>
       </div>
       <div
@@ -486,69 +527,82 @@ function CallView({
           <VideoPane stream={media.local} muted className="local-video" />
         )}
       </div>
-      <div className="call-options">
+      <div
+        id="call-options"
+        className="call-options"
+        popover={compact ? "auto" : undefined}
+        role="group"
+        aria-label="Call options"
+        onToggle={(event) => {
+          const panel = event.currentTarget;
+          if (panel.matches(":popover-open")) panel.querySelector("select")?.focus();
+        }}
+      >
+        {compact && (
+          <header>
+            <h3>Call options</h3>
+            <button className="icon-button" aria-label="Close call options" popoverTarget="call-options" popoverTargetAction="hide">
+              <X />
+            </button>
+          </header>
+        )}
+        {(["audioinput", "videoinput"] as const).map((kind) => {
+          const label = kind === "audioinput" ? "Microphone" : "Camera";
+          const active = kind === "audioinput" ? media?.microphoneDevice
+            : media?.local.getVideoTracks()[0]?.getSettings().deviceId;
+          const inputs = devices.filter((device) => device.kind === kind);
+          const current = inputs.find((item) => item.deviceId === active);
+          return (
+            <label key={kind}>
+              {label}
+              <select
+                aria-label={label}
+                title={current?.label || label}
+                {...(kind === "audioinput" ? { value: current?.deviceId || "" } : { defaultValue: "" })}
+                onChange={(e) => execute(() => controller.current!.switchDevice(kind, e.target.value))}
+              >
+                <option value="" disabled>{kind === "audioinput" ? "System default" : current?.label || "System default"}</option>
+                {inputs.map((device, i) => (
+                  <option key={device.deviceId} value={device.deviceId}>
+                    {device.label || `${label} ${i + 1}`}
+                  </option>
+                ))}
+              </select>
+            </label>
+          );
+        })}
+        <label>
+          Screen quality
+          <select aria-label="Screen quality" value={quality} onChange={(e) => setQuality(e.target.value)}>
+            {["Auto", "720p", "1080p", "Source"].map((q) => (
+              <option key={q}>{q}</option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Frame rate
+          <select aria-label="Screen frame rate" value={fps} onChange={(e) => setFps(Number(e.target.value))}>
+            <option value={30}>30 FPS</option>
+            <option value={60}>60 FPS</option>
+          </select>
+        </label>
+        <span className="sharing-help">Quality and frame rate apply to your next share. Audio depends on the source you choose.</span>
+      </div>
+      <div className="call-buttons">
         <button
           type="button"
           className="noise-suppression-toggle"
           role="switch"
           aria-label="AI noise suppression"
-          aria-checked={media?.noiseSuppression.enabled !== false}
-          disabled={!media || media.noiseSuppression.status === "starting"}
-          onClick={() => { if (controller.current) execute(() => controller.current!.setNoiseSuppression(!media?.noiseSuppression.enabled)); }}
+          aria-describedby="filter-status"
+          aria-checked={suppression?.enabled !== false}
+          data-noise-suppression={suppression?.status || "starting"}
+          disabled={!suppression || suppression.status === "starting"}
+          onClick={() => { if (controller.current) execute(() => controller.current!.setNoiseSuppression(!suppression?.enabled)); }}
         >
-          AI noise suppression: {media?.noiseSuppression.enabled === false ? "Off" : "On"}
+          <AudioLines aria-hidden="true" /> AI noise suppression
+          <span id="filter-status">{filterStatus}</span>
         </button>
-        <select
-          aria-label="Screen quality"
-          value={quality}
-          onChange={(e) => setQuality(e.target.value)}
-        >
-          {["Auto", "720p", "1080p", "Source"].map((q) => (
-            <option key={q}>{q}</option>
-          ))}
-        </select>
-        <select
-          aria-label="Screen frame rate"
-          value={fps}
-          onChange={(e) => setFps(Number(e.target.value))}
-        >
-          <option value={30}>30 FPS</option>
-          <option value={60}>60 FPS</option>
-        </select>
-        {(["audioinput", "videoinput"] as const).map((kind) => (
-          <select
-            key={kind}
-            aria-label={kind === "audioinput" ? "Microphone" : "Camera"}
-            {...(kind === "audioinput"
-              ? { value: devices.some((item) => item.kind === kind && item.deviceId === media?.microphoneDevice)
-                  ? media?.microphoneDevice || "" : "" }
-              : { defaultValue: "" })}
-            onChange={(e) =>
-              execute(() =>
-                controller.current!.switchDevice(kind, e.target.value),
-              )
-            }
-          >
-            <option value="" disabled>
-              {kind === "audioinput" ? "Microphone" : "Camera"}
-            </option>
-            {devices
-              .filter((d) => d.kind === kind)
-              .map((d, i) => (
-                <option key={d.deviceId || i} value={d.deviceId}>
-                  {d.label || `${kind} ${i + 1}`}
-                </option>
-              ))}
-          </select>
-        ))}
-      </div>
-      <p className="microphone-status" role="status" data-noise-suppression={media?.noiseSuppression.status || "starting"}>
-        {media?.noiseSuppression.status === "starting" || !media
-          ? "AI noise suppression: Starting…"
-          : `AI noise suppression: ${media.noiseSuppression.enabled ? "On" : "Off"} (${media.noiseSuppression.status === "ai" ? "AI" : "Basic"})`}
-      </p>
-      {media?.noiseSuppression.error && <p className="call-error" role="status">{media.noiseSuppression.error}</p>}
-      <div className="call-buttons">
         <IconButton
           pressed={!!media?.muted}
           title={media?.microphone.pending
@@ -575,6 +629,11 @@ function CallView({
         >
           <MonitorUp />
         </IconButton>
+        {compact && (
+          <button className="icon-button options-trigger" title="Call options" aria-label="Call options" popoverTarget="call-options">
+            <SlidersHorizontal />
+          </button>
+        )}
         <IconButton
           title="End call"
           danger
@@ -583,11 +642,7 @@ function CallView({
           <PhoneOff />
         </IconButton>
       </div>
-      <p className="microphone-status" role="status" aria-live="polite">
-        {media?.microphone.pending
-          ? (media.microphone.desiredMuted ? "Muting…" : "Unmuting…")
-          : media?.muted ? "Muted" : media?.microphone.available ? "Microphone on" : "Starting microphone…"}
-      </p>
+      {suppression?.error && <p className="call-error" role="status">{suppression.error}</p>}
       {media?.microphone.error && <p className="call-error" role="alert">{media.microphone.error}</p>}
       {media?.sharing && (
         <p className="sharing-label">Your screen is being shared</p>
@@ -1035,28 +1090,28 @@ export default function App() {
       </div>
     );
   if (!signedIn) return <Auth onLogin={() => setSignedIn(true)} />;
+  const accepted = snapshot?.friends.filter((friend) => friend.status === "accepted") || [];
+  const requests = snapshot?.friends.filter((friend) => friend.status === "pending") || [];
+  const incoming = requests.filter((friend) => friend.recipient === me?.id).length;
+  const visibleFriends = (tab === "pending" ? requests : accepted).flatMap((f) => {
+    const p = snapshot?.people.find((person) =>
+      person.id === (f.requester === me?.id ? f.recipient : f.requester));
+    if (!p || !p.username.toLowerCase().includes(search.trim().toLowerCase())) return [];
+    const online = !!p.last_seen && Date.now() - Date.parse(p.last_seen) < 90000;
+    return tab === "online" && !online ? [] : [{ f, p, online }];
+  });
+  const noFriends = tab === "all" && !accepted.length && !search.trim();
   return (
     <div className="app-shell">
       <nav className="rail" aria-label="Main navigation">
         <div className="rail-logo" title="BroTalk">
           <BrandMark size={44} />
         </div>
-        <button
-          className={!selected ? "selected" : ""}
-          title="Friends"
-          onClick={() => setSelected(null)}
-        >
-          <Users />
-        </button>
-        <button
-          title="Add friend"
-          onClick={() => {
-            setModal("add");
-            setLookup(null);
-          }}
-        >
-          <UserPlus />
-        </button>
+        {peer && (
+          <button title="Add friend" onClick={() => setModal("add")}>
+            <UserPlus />
+          </button>
+        )}
         <div className="rail-spacer" />
         {me?.owner && (
           <button title="Owner controls" onClick={() => void owner()}>
@@ -1073,25 +1128,15 @@ export default function App() {
         </header>
         <button
           className={`friends-shortcut ${!selected ? "active" : ""}`}
+          aria-current={!selected ? "page" : undefined}
           onClick={() => setSelected(null)}
         >
-          <Users size={20} /> Friends{" "}
-          <span>
-            {snapshot?.friends.filter(
-              (f) => f.recipient === me?.id && f.status === "pending",
-            ).length || ""}
-          </span>
+          <Users /> Friends
+          {incoming > 0 && <span>{incoming} {incoming === 1 ? "request" : "requests"}</span>}
         </button>
-        <div className="list-heading">
-          <span>Direct messages</span>
-          <button title="Add friend" onClick={() => setModal("add")}>
-            <UserPlus size={16} />
-          </button>
-        </div>
+        <div className="list-heading">Direct messages</div>
         <div className="conversation-list">
-          {snapshot?.friends
-            .filter((f) => f.status === "accepted")
-            .map((f) => {
+          {snapshot && accepted.map((f) => {
               const p = snapshot.people.find(
                 (p) =>
                   p.id === (f.requester === me?.id ? f.recipient : f.requester),
@@ -1101,6 +1146,8 @@ export default function App() {
                 <button
                   key={p.id}
                   className={`conversation ${selected === p.id ? "active" : ""}`}
+                  aria-current={selected === p.id ? "page" : undefined}
+                  title={p.username}
                   onClick={() => setSelected(p.id)}
                 >
                   <div className="avatar-wrap">
@@ -1116,13 +1163,18 @@ export default function App() {
                   </div>
                   <span>{p.username}</span>
                   {!!snapshot.unread[p.id] && (
-                    <b className="unread">{snapshot.unread[p.id]}</b>
+                    <span className="unread">
+                      <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+                        <path d="M1 4h10M1 8h7" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+                      </svg>
+                      {snapshot.unread[p.id]}<span className="sr-only"> unread</span>
+                    </span>
                   )}
                 </button>
               );
             })}
-          {!snapshot?.friends.some((f) => f.status === "accepted") && (
-            <p className="sidebar-hint">Your friends will appear here</p>
+          {!accepted.length && (
+            <p className="sidebar-hint">No conversations yet</p>
           )}
         </div>
         <div className="self">
@@ -1147,11 +1199,14 @@ export default function App() {
           {peer ? (
             <>
               <Avatar name={peer.username} small />
-              <strong>{peer.username}</strong>
-              <span className="header-caption">Direct message</span>
+              <strong title={peer.username}>{peer.username}</strong>
+              <span className="header-caption">
+                {peer.last_seen && Date.now() - Date.parse(peer.last_seen) < 90000 ? "Online" : "Offline"}
+              </span>
               <div className="header-spacer" />
               <IconButton
                 title="Voice call"
+                disabled={!!call}
                 onClick={() =>
                   execute(async () => {
                     await startCall(peer.id, "voice");
@@ -1162,6 +1217,7 @@ export default function App() {
               </IconButton>
               <IconButton
                 title="Video call"
+                disabled={!!call}
                 onClick={() =>
                   execute(async () => {
                     await startCall(peer.id, "video");
@@ -1170,22 +1226,23 @@ export default function App() {
               >
                 <Video size={23} />
               </IconButton>
-              <IconButton
-                title="Block friend"
-                onClick={() => {
-                  if (
-                    confirm(
-                      `Block ${peer.username}? This stops calls and removes your friendship.`,
-                    )
-                  )
-                    execute(async () => {
-                      await api("block", { peer: peer.id });
-                      setSelected(null);
-                    });
-                }}
-              >
-                <Ban size={19} />
-              </IconButton>
+              <button className="icon-button conversation-trigger" title="Conversation options" aria-label="Conversation options" popoverTarget="conversation-options">
+                <Ellipsis />
+              </button>
+              <div id="conversation-options" key={peer.id} popover="auto">
+                <button
+                  onClick={(event) => {
+                    event.currentTarget.parentElement?.hidePopover();
+                    if (confirm(`Block ${peer.username}? This stops calls and removes your friendship.`))
+                      execute(async () => {
+                        await api("block", { peer: peer.id });
+                        if (selectedRef.current === peer.id) setSelected(null);
+                      });
+                  }}
+                >
+                  <Ban /> Block friend
+                </button>
+              </div>
             </>
           ) : (
             <>
@@ -1196,14 +1253,18 @@ export default function App() {
                 <button
                   key={t}
                   className={`tab ${tab === t ? "selected" : ""}`}
-                  onClick={() => setTab(t)}
+                  aria-pressed={tab === t}
+                  onClick={() => { setTab(t); setSearch(""); }}
                 >
                   {t[0].toUpperCase() + t.slice(1)}
                 </button>
               ))}
-              <button className="add-friend" onClick={() => setModal("add")}>
-                Add friend
-              </button>
+              <div className="header-spacer" />
+              {!noFriends && (
+                <button className="add-friend" onClick={() => setModal("add")}>
+                  <UserPlus /> Add friend
+                </button>
+              )}
             </>
           )}
         </header>
@@ -1245,54 +1306,44 @@ export default function App() {
                   Load earlier messages
                 </button>
               )}
-              <div className="conversation-start">
-                <Avatar name={peer.username} />
-                <h1>{peer.username}</h1>
-                <p>
-                  This is the beginning of your conversation with{" "}
-                  {peer.username}.
-                </p>
-              </div>
+              {!more && (
+                <div className="conversation-start">
+                  <Avatar name={peer.username} />
+                  <div>
+                    <h1>{peer.username}</h1>
+                    <p>{messages.length ? "Beginning of your conversation" : "Send your first message"}</p>
+                  </div>
+                </div>
+              )}
               {messages.map((m, i) => {
                 const name = m.sender === me?.id ? me.username : peer.username;
-                const grouped =
-                  i > 0 &&
-                  messages[i - 1].sender === m.sender &&
-                  Date.parse(m.created_at) -
-                    Date.parse(messages[i - 1].created_at) <
-                    300000;
+                const { grouped, time, day } = messageHeading(messages[i - 1], m);
                 return (
-                  <article
-                    key={m.id}
-                    data-message-id={m.id}
-                    className={`message ${grouped ? "grouped" : ""} ${m.pending ? "pending" : ""}`}
-                  >
-                    {!grouped && <Avatar name={name} small />}
-                    <div>
-                      {!grouped && (
-                        <div className="message-meta">
-                          <strong>{name}</strong>
-                          <time>
-                            {new Date(m.created_at).toLocaleString([], {
-                              month: "short",
-                              day: "numeric",
-                              hour: "2-digit",
-                              minute: "2-digit",
-                            })}
-                          </time>
-                        </div>
-                      )}
-                      <p>{m.body}</p>
-                      {m.failed && (
-                        <button
-                          className="retry"
-                          onClick={() => void deliver(m)}
-                        >
-                          Couldn’t send. Retry
-                        </button>
-                      )}
-                    </div>
-                  </article>
+                  <Fragment key={m.id}>
+                    {day && <div className="message-day">{day}</div>}
+                    <article
+                      data-message-id={m.id}
+                      aria-label={grouped ? `${name}, ${time}` : undefined}
+                      className={`message ${grouped ? "grouped" : ""} ${m.pending ? "pending" : ""}`}
+                    >
+                      {!grouped && <Avatar name={name} small />}
+                      <div>
+                        {!grouped && (
+                          <div className="message-meta">
+                            <strong>{name}</strong>
+                            <time dateTime={m.created_at}>{time}</time>
+                          </div>
+                        )}
+                        <p title={grouped ? time : undefined}>{m.body}</p>
+                        {m.pending && <span className="muted" role="status">Sending…</span>}
+                        {m.failed && (
+                          <button className="retry" onClick={() => void deliver(m)}>
+                            Couldn’t send. Retry
+                          </button>
+                        )}
+                      </div>
+                    </article>
+                  </Fragment>
                 );
               })}
               <div ref={bottom} />
@@ -1342,32 +1393,13 @@ export default function App() {
                   ? "Online friends"
                   : "All friends"}
             </h2>
-            {snapshot?.friends
-              .filter((f) =>
-                tab === "pending"
-                  ? f.status === "pending"
-                  : f.status === "accepted",
-              )
-              .map((f) => {
-                const p = snapshot.people.find(
-                  (p) =>
-                    p.id ===
-                    (f.requester === me?.id ? f.recipient : f.requester),
-                );
-                if (
-                  !p ||
-                  !p.username.toLowerCase().includes(search.toLowerCase())
-                )
-                  return null;
-                const online =
-                  p.last_seen && Date.now() - Date.parse(p.last_seen) < 90000;
-                if (tab === "online" && !online) return null;
+            {visibleFriends.map(({ f, p, online }) => {
                 return (
                   <div className="friend-row" key={f.id}>
                     <Avatar name={p.username} small />
                     <div>
                       <strong>{p.username}</strong>
-                      <small>
+                      <small className={f.status === "accepted" && online ? "success" : undefined}>
                         {f.status === "pending"
                           ? f.recipient === me?.id
                             ? "Incoming friend request"
@@ -1391,7 +1423,7 @@ export default function App() {
                           </IconButton>
                         )}
                         <IconButton
-                          title="Dismiss request"
+                          title={f.recipient === me?.id ? "Decline request" : "Cancel request"}
                           onClick={() =>
                             execute(() => api("remove", { id: f.id }))
                           }
@@ -1421,20 +1453,21 @@ export default function App() {
                   </div>
                 );
               })}
-            {!snapshot?.friends.length && (
+            {snapshot && !visibleFriends.length && (
               <div className="empty-state">
-                <div className="empty-illustration" aria-hidden="true">
-                  <BrandMark size={80} />
-                </div>
-                <h2>Your first conversation starts here</h2>
-                <p>
-                  Add a friend by their username
-                  <br />
-                  Your conversations will appear here
-                </p>
-                <button className="primary" onClick={() => setModal("add")}>
-                  Add a friend
-                </button>
+                {noFriends && <BrandMark size={64} />}
+                <h2>{search.trim() ? "No matching friends" : tab === "online" ? "No friends online" :
+                  tab === "pending" ? "No friend requests" : "Start with a friend"}</h2>
+                {search.trim() ? (
+                  <button className="secondary" onClick={() => setSearch("")}>Clear search</button>
+                ) : noFriends ? (
+                  <>
+                    <p>Enter a friend’s username to start a conversation</p>
+                    <button className="primary" onClick={() => setModal("add")}><UserPlus /> Add a friend</button>
+                  </>
+                ) : tab === "online" ? (
+                  <button className="secondary" onClick={() => setTab("all")}>See all friends</button>
+                ) : <p>Your sent and received requests will appear here</p>}
               </div>
             )}
           </div>
@@ -1442,7 +1475,7 @@ export default function App() {
       </main>
       {modal === "add" && (
         <Modal title="Add a friend" onClose={() => setModal("")}>
-          {dialogError && <p role="alert" className="form-error">{dialogError}</p>}
+          <DialogError message={dialogError} />
           <p>Enter your friend’s exact username</p>
           <form
             onSubmit={(e) => {
@@ -1493,10 +1526,10 @@ export default function App() {
       )}
       {modal === "settings" && (
         <Modal title="Settings" onClose={() => setModal("")}>
-          {dialogError && <p role="alert" className="form-error">{dialogError}</p>}
+          <DialogError message={dialogError} />
           <h3>Notifications</h3>
           <p>
-            BroTalk can notify you about messages and calls while it’s running.
+            Receive desktop alerts for messages and calls while BroTalk is running
           </p>
           <button
             className="secondary"
@@ -1548,6 +1581,7 @@ export default function App() {
             <button className="primary">Change password</button>
           </form>
           <h3>Blocked users</h3>
+          {!snapshot?.blocks.length && <p>No blocked users</p>}
           {snapshot?.blocks.map((id) => (
             <div className="friend-row" key={id}>
               <span>
@@ -1563,7 +1597,7 @@ export default function App() {
             </div>
           ))}
           <p className="muted">
-            BroTalk 0.1.7 · Windows
+            BroTalk {version} · Windows
             <br />
             Calls adapt to your connection. Higher sharing quality uses more
             data and processing power.
@@ -1572,7 +1606,7 @@ export default function App() {
       )}
       {modal === "owner" && (
         <Modal title="Owner controls" onClose={() => setModal("")}>
-          {dialogError && <p role="alert" className="form-error">{dialogError}</p>}
+          <DialogError message={dialogError} />
           <p>Invite people you trust. Each code creates one account.</p>
           <button
             className="primary"
@@ -1594,6 +1628,7 @@ export default function App() {
             </div>
           )}
           <h3>Invitations</h3>
+          {!invites.length && <p>No invitations to show</p>}
           {invites.map((i) => (
             <div className="friend-row" key={i.id}>
               <span>
@@ -1631,7 +1666,7 @@ export default function App() {
                     Reset code
                   </button>
                   <button
-                    className="secondary"
+                    className={p.disabled ? "secondary" : "secondary risk"}
                     onClick={() => {
                       if (
                         confirm(

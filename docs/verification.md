@@ -1,5 +1,15 @@
 # Verification record
 
+## v0.1.9
+
+Android version code 11 updates the signed v0.1.8 APK. Windows and Android should report 0.1.9. The published release links the exact build and deployment.
+
+For visual review, open the matching **Verify and build** run on GitHub and download **interface-previews** and **android-instrumentation-api-34** or **android-instrumentation-api-35** within three days. The previews use fixture accounts and synthetic media. The browser captures cover 760 × 560, 1120 × 760 and 1440 × 900. The Android jobs exercise full screens, landscape, large text, and video scaling. API 35 uses a compact display density.
+
+Compare the sign-in, friends, grouped chat, settings and call screens. Check that a failed message has its own Retry action, unread counts remain readable and blocking requires confirmation. In a compact Windows call, open Call options with the keyboard, then close it with Escape and check that focus returns to the trigger. On Android, minimize a call, change noise suppression in Settings and return to the call. Confirm mute is unchanged.
+
+Physical checks still needed include TalkBack and Windows Narrator, real microphones and cameras, shared audio, speech quality, latency and battery use.
+
 ## v0.1.8
 
 The signed Android release uses version code 10 and can update v0.1.7 (code 8) and 0.1.8-preview.1 (code 9). Windows and Android should both report 0.1.8. Each published release links the matching GitHub Actions build and backend deployment.

@@ -18,6 +18,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -31,6 +32,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -61,7 +63,7 @@ private class CallLifetime { var alive = true }
 private data class ShareRequest(val engine: CallEngine, val width: Int, val fps: Int, val deviceAudio: Boolean)
 
 /** Remains mounted for the whole call, including while only the compact bar is visible. */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun CallHost(
     call: JSONObject,
@@ -267,90 +269,87 @@ internal fun CallHost(
     val enabled = current != null && isCurrent(current)
 
     if (!expanded) {
-        CompactCallBar(name, status, current?.sharing == true, ending, { onExpandedChange(true) }, ::endCall)
+        CompactCallBar(name, status, current?.takeIf { it.sharing }?.sharingLabel(), ending, { onExpandedChange(true) }, ::endCall)
+    } else if (ringing) {
+        RingingCall(
+            name = name,
+            status = status,
+            incoming = incoming,
+            video = call.text("kind") == "video",
+            busy = accepting || ending,
+            onMinimize = { onExpandedChange(false) },
+            onAccept = ::acceptCall,
+            onEnd = ::endCall,
+        )
     } else {
-        Column(Modifier.fillMaxSize().background(CallBackground)) {
-            CallHeader(name, status) { onExpandedChange(false) }
-            if (ringing) {
-                RingingCall(
-                    name = name,
-                    incoming = incoming,
-                    video = call.text("kind") == "video",
-                    busy = accepting || ending,
-                    modifier = Modifier.weight(1f),
-                    onAccept = ::acceptCall,
-                    onEnd = ::endCall,
-                )
-            } else {
-                BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-                    // Large text may need two rows. Keep them reachable in landscape
-                    // without letting controls or errors consume the video stage.
-                    val controlsMaxHeight = maxHeight * .6f
-                    Column(Modifier.fillMaxSize()) {
-                        key(current, current?.transport, current?.renderVersion) {
-                            val video = current?.takeIf { it.canRenderVideo }
-                            CallVideoStage(
-                                name = name,
-                                showPreview = video?.camera == true,
-                                remoteSharing = video?.remoteSharing == true,
-                                fillCamera = fillCamera,
-                                modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp),
-                                attach = if (video != null) video::attach else null,
-                            )
-                        }
-                        Column(Modifier.fillMaxWidth().heightIn(max = controlsMaxHeight).verticalScroll(rememberScrollState())) {
-                            if (current?.sharing == true) {
-                                Row(
-                                    Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Icon(Icons.Default.ScreenShare, null, tint = CallSharing, modifier = Modifier.size(24.dp))
-                                    Text(
-                                        if (current.sharingAudio) "Sharing screen and device audio" else "Sharing your screen",
-                                        color = CallSharing,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    TextButton(onClick = ::stopSharing, enabled = enabled && !shareBusy) { Text("Stop", color = CallSharing) }
-                                }
-                            }
-                            current?.error?.takeIf { it.isNotEmpty() }?.let { message ->
-                                Text(message, color = BroTalkColors.ErrorText, style = MaterialTheme.typography.bodySmall, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp))
-                            }
-                            NoiseSuppressionSwitch(
-                                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp),
-                                engine = current,
-                                enabled = enabled,
-                            )
-                            BoxWithConstraints(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 16.dp)) {
-                                val columns = if (maxWidth / LocalDensity.current.fontScale < 336.dp) 3 else 5
-                                val controlWidth = (maxWidth - 8.dp * (columns - 1)) / columns
-                                FlowRow(
-                                    Modifier.fillMaxWidth(),
-                                    maxItemsInEachRow = columns,
-                                    horizontalArrangement = Arrangement.SpaceEvenly,
-                                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                                ) {
-                                    val microphoneState=current?.microphoneState
-                                    val microphoneLabel=when(microphoneState) {
-                                        MicrophoneState.Muting -> "Muting…"
-                                        MicrophoneState.Unmuting -> "Unmuting…"
-                                        MicrophoneState.Muted -> "Unmute"
-                                        else -> "Mute"
-                                    }
-                                    CallControl(microphoneLabel, if (current?.muted == true) Icons.Default.MicOff else Icons.Default.Mic, enabled, current?.muted == true, Modifier.width(controlWidth), stateLabel=if(current?.muted==true) "Microphone muted. Unmute" else microphoneLabel) { current?.toggleMute() }
-                                    CallControl("Camera", if (current?.camera == true) Icons.Default.Videocam else Icons.Default.VideocamOff, enabled && !cameraBusy, current?.camera == true, Modifier.width(controlWidth), stateLabel = if (current?.camera == true) "Camera on" else "Camera off", onClick = ::toggleCamera)
-                                    CallControl("Share", Icons.Default.ScreenShare, enabled && !shareBusy, current?.sharing == true, Modifier.width(controlWidth), stateLabel = if (current?.sharing == true) "Screen sharing on" else "Share screen") { sheet = CallSheet.Share }
-                                    CallControl("More", Icons.Default.MoreHoriz, enabled, false, Modifier.width(controlWidth)) { sheet = CallSheet.More }
-                                    CallControl("End", Icons.Default.CallEnd, !ending, false, Modifier.width(controlWidth), danger = true, onClick = ::endCall)
-                                }
-                            }
-                        }
+        ActiveCallLayout(
+            header = { CallHeader(name, status) { onExpandedChange(false) } },
+            stage = { modifier ->
+                key(current, current?.transport, current?.renderVersion) {
+                    val video = current?.takeIf { it.canRenderVideo }
+                    CallVideoStage(
+                        name = name,
+                        showPreview = video?.camera == true,
+                        remoteSharing = video?.remoteSharing == true,
+                        fillCamera = fillCamera,
+                        modifier = modifier,
+                        attach = if (video != null) video::attach else null,
+                    )
+                }
+            },
+            details = {
+                if (current?.sharing == true) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(Icons.Default.ScreenShare, null, tint = CallSharing, modifier = Modifier.size(24.dp))
+                        Text(current.sharingLabel(), color = CallSharing, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+                        TextButton(
+                            onClick = ::stopSharing,
+                            enabled = enabled && !shareBusy,
+                            modifier = Modifier.heightIn(min = 48.dp),
+                            colors = ButtonDefaults.textButtonColors(contentColor = CallSharing),
+                        ) { Text("Stop") }
                     }
                 }
-            }
-        }
+                NoiseSuppressionSwitch(Modifier.padding(horizontal = 16.dp), engine = current, enabled = enabled)
+                current?.error?.takeIf { it.isNotEmpty() }?.let { message ->
+                    Text(message, color = BroTalkColors.ErrorText, style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp))
+                }
+            },
+            controls = { compact ->
+                val microphoneLabel = when (current?.microphoneState) {
+                    MicrophoneState.Muting -> "Muting…"
+                    MicrophoneState.Unmuting -> "Unmuting…"
+                    MicrophoneState.Muted -> "Unmute"
+                    else -> "Mute"
+                }
+                val muted = current?.muted == true
+                val camera = current?.camera == true
+                val sharing = current?.sharing == true
+                CallActions(compact) { cell, labels ->
+                    CallControl(
+                        microphoneLabel, if (muted) Icons.Default.MicOff else Icons.Default.Mic,
+                        enabled, muted, cell, labels,
+                        stateLabel = if (muted) "Microphone muted. Unmute" else microphoneLabel,
+                    ) { current?.toggleMute() }
+                    CallControl(
+                        "Camera", if (camera) Icons.Default.Videocam else Icons.Default.VideocamOff,
+                        enabled && !cameraBusy, camera, cell, labels,
+                        stateLabel = if (camera) "Camera on" else "Camera off", onClick = ::toggleCamera,
+                    )
+                    CallControl(
+                        "Share", Icons.Default.ScreenShare, enabled && !shareBusy, sharing, cell, labels,
+                        stateLabel = if (sharing) "Screen sharing on" else "Share screen",
+                    ) { sheet = CallSheet.Share }
+                    CallControl("More", Icons.Default.MoreHoriz, enabled, false, cell, labels) { sheet = CallSheet.More }
+                    CallControl("End", Icons.Default.CallEnd, !ending, false, cell, labels, danger = true, stateLabel = "End call", onClick = ::endCall)
+                }
+            },
+        )
     }
 
     if (expanded && sheet != null && current != null && !ending) {
@@ -364,11 +363,18 @@ internal fun CallHost(
                 if (sheet == CallSheet.More) {
                     Text("Call options", style = MaterialTheme.typography.headlineSmall)
                     Spacer(Modifier.height(16.dp))
-                    Row(Modifier.fillMaxWidth().heightIn(min = 64.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 56.dp)
+                            .toggleable(current.speaker, enabled = enabled, role = Role.Switch) {
+                                if (isCurrent(current)) current.toggleSpeaker()
+                            }.semantics { contentDescription = "Speaker" },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         Icon(if (current.speaker) Icons.Default.VolumeUp else Icons.Default.Hearing, null, tint = CallSecondary)
-                        Text("Speaker", modifier = Modifier.weight(1f).padding(horizontal = 16.dp))
-                        Switch(checked = current.speaker, onCheckedChange = { if (isCurrent(current)) current.toggleSpeaker() }, enabled = enabled, modifier = Modifier.semantics { contentDescription = "Speaker" })
+                        Text("Speaker", modifier = Modifier.weight(1f).padding(horizontal = 12.dp))
+                        Switch(checked = current.speaker, onCheckedChange = null, enabled = enabled)
                     }
+                    Spacer(Modifier.height(8.dp))
                     OutlinedButton(
                         onClick = { if (isCurrent(current)) current.flipCamera() },
                         enabled = enabled && current.camera && !cameraBusy,
@@ -383,44 +389,41 @@ internal fun CallHost(
                         Spacer(Modifier.height(24.dp))
                         Text("Incoming camera view", style = MaterialTheme.typography.titleSmall)
                         Text("Fit shows the whole picture. Fill crops to the frame.", color = CallSecondary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            FilterChip(selected = !fillCamera, onClick = { fillCamera = false }, label = { Text("Fit") }, modifier = Modifier.heightIn(min = 48.dp))
-                            FilterChip(selected = fillCamera, onClick = { fillCamera = true }, label = { Text("Fill") }, modifier = Modifier.heightIn(min = 48.dp))
+                        CallChoices(listOf(false, true), fillCamera, enabled = true, label = { if (it) "Fill" else "Fit" }) {
+                            fillCamera = it
                         }
                     }
                 } else {
                     Text("Share your screen", style = MaterialTheme.typography.headlineSmall)
                     if (current.sharing) {
-                        Text(if (current.sharingAudio) "Sharing your screen and device audio" else "Sharing your screen", color = CallSharing, modifier = Modifier.padding(top = 16.dp))
+                        Text(current.sharingLabel(), color = CallSharing, modifier = Modifier.padding(top = 12.dp))
                         Text("Stop sharing to change quality or audio settings", color = CallSecondary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
                     } else {
-                        Text("Choose your settings, then select what to share in Android’s screen sharing prompt", color = CallSecondary, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 12.dp))
+                        Text("Choose the quality here, then pick what to share in Android", color = CallSecondary, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 8.dp))
                     }
+                    val canEdit = !current.sharing && !shareBusy
                     Spacer(Modifier.height(24.dp))
                     Text("Resolution", style = MaterialTheme.typography.titleSmall)
-                    // Two columns remain usable at large font sizes and in narrow windows.
-                    listOf(listOf(720, 1080), listOf(1440, 0)).forEach { options ->
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            options.forEach { option ->
-                                FilterChip(selected = width == option, onClick = { width = option }, enabled = !current.sharing && !shareBusy, label = { Text(if (option == 0) "Source" else "${option}p") }, modifier = Modifier.weight(1f).heightIn(min = 48.dp))
-                            }
-                        }
-                    }
+                    CallChoices(listOf(720, 1080, 1440, 0), width, canEdit, label = { if (it == 0) "Source" else "${it}p" }) { width = it }
                     Spacer(Modifier.height(16.dp))
                     Text("Frame rate", style = MaterialTheme.typography.titleSmall)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        listOf(30, 60).forEach { option ->
-                            FilterChip(selected = fps == option, onClick = { fps = option }, enabled = !current.sharing && !shareBusy, label = { Text("$option FPS") }, modifier = Modifier.weight(1f).heightIn(min = 48.dp))
-                        }
-                    }
+                    CallChoices(listOf(30, 60), fps, canEdit, label = { "$it FPS" }) { fps = it }
+                    Spacer(Modifier.height(16.dp))
                     if (Build.VERSION.SDK_INT >= 29) {
-                        Row(Modifier.fillMaxWidth().padding(top = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            Modifier.fillMaxWidth().heightIn(min = 56.dp)
+                                .toggleable(deviceAudio, enabled = canEdit, role = Role.Switch) { deviceAudio = it }
+                                .semantics { contentDescription = "Include device audio" },
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             Column(Modifier.weight(1f).padding(end = 12.dp)) {
                                 Text("Include device audio", style = MaterialTheme.typography.bodyLarge)
-                                Text("Audio is shared only from apps that allow capture", color = CallSecondary, style = MaterialTheme.typography.bodySmall)
+                                Text("Only supported apps share audio. Muting your mic also mutes shared audio.", color = CallSecondary, style = MaterialTheme.typography.bodySmall)
                             }
-                            Switch(deviceAudio, { deviceAudio = it }, enabled = !current.sharing && !shareBusy, modifier = Modifier.semantics { contentDescription = "Include device audio" })
+                            Switch(deviceAudio, onCheckedChange = null, enabled = canEdit)
                         }
+                    } else {
+                        Text("Device audio requires Android 10 or later", color = CallSecondary, style = MaterialTheme.typography.bodySmall)
                     }
                     Spacer(Modifier.height(24.dp))
                     Button(
@@ -440,53 +443,188 @@ internal fun CallHost(
     }
 }
 
+private fun CallEngine.sharingLabel(): String = when {
+    !sharingAudio -> "Sharing your screen"
+    muted -> "Sharing screen · device audio muted"
+    else -> "Sharing screen and device audio"
+}
+
+@Composable
+private fun <T> CallChoices(options: List<T>, selected: T, enabled: Boolean, label: (T) -> String, choose: (T) -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+        val columns = if (maxWidth / LocalDensity.current.fontScale < 248.dp) 1 else 2
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            options.chunked(columns).forEach { row ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    row.forEach { option ->
+                        FilterChip(
+                            selected = selected == option,
+                            onClick = { choose(option) },
+                            enabled = enabled,
+                            label = { Text(label(option)) },
+                            leadingIcon = if (selected == option) {
+                                { Icon(Icons.Default.Check, null, tint = CallAccent, modifier = Modifier.size(20.dp)) }
+                            } else null,
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Keep the actions outside the scrolling status area, even during a long error.
+@Composable
+private fun ActiveCallLayout(
+    header: @Composable () -> Unit,
+    stage: @Composable (Modifier) -> Unit,
+    details: @Composable () -> Unit,
+    controls: @Composable (compact: Boolean) -> Unit,
+) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(CallBackground)) {
+        val short = maxHeight < 520.dp
+        if (short && maxWidth >= 560.dp && maxWidth > maxHeight) {
+            val panelWidth = (maxWidth * .44f).coerceIn(296.dp, 352.dp)
+            Row(Modifier.fillMaxSize()) {
+                stage(Modifier.weight(1f).fillMaxHeight().padding(start = 12.dp, top = 12.dp, bottom = 12.dp))
+                Column(Modifier.width(panelWidth).fillMaxHeight()) {
+                    header()
+                    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.BottomStart) {
+                        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) { details() }
+                    }
+                    controls(true)
+                }
+            }
+        } else {
+            val detailsHeight = maxHeight * .32f
+            val compactActions = short || maxHeight / LocalDensity.current.fontScale < 376.dp
+            Column(Modifier.fillMaxSize()) {
+                header()
+                stage(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp))
+                Column(Modifier.fillMaxWidth().heightIn(max = detailsHeight).verticalScroll(rememberScrollState()).padding(top = 8.dp)) {
+                    details()
+                }
+                controls(compactActions)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CallActions(compact: Boolean, actions: @Composable (cell: Modifier, labels: Boolean) -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 12.dp)) {
+        val scaledWidth = maxWidth / LocalDensity.current.fontScale
+        val columns = if (maxWidth < 256.dp || (!compact && scaledWidth < 312.dp)) 3 else 5
+        val cell = Modifier.width((maxWidth - 4.dp * (columns - 1)) / columns)
+        FlowRow(
+            Modifier.fillMaxWidth(),
+            maxItemsInEachRow = columns,
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            actions(cell, !compact || scaledWidth >= 312.dp)
+        }
+    }
+}
+
+@Composable
+private fun MinimizeCallButton(onClick: () -> Unit) {
+    IconButton(onClick = onClick, modifier = Modifier.size(48.dp)) {
+        Icon(Icons.Default.KeyboardArrowDown, "Minimize call", tint = BroTalkColors.Text)
+    }
+}
+
 @Composable
 private fun CallHeader(name: String, status: String, onMinimize: () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        CallAvatar(name, 40.dp)
+    Row(
+        Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
         Column(Modifier.weight(1f)) {
             Text(name, color = BroTalkColors.Text, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(status, color = CallSecondary, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
-        IconButton(onClick = onMinimize, modifier = Modifier.size(48.dp)) { Icon(Icons.Default.KeyboardArrowDown, "Minimize call", tint = BroTalkColors.Text) }
+        MinimizeCallButton(onMinimize)
     }
 }
 
 @Composable
-private fun CompactCallBar(name: String, status: String, sharing: Boolean, ending: Boolean, onReturn: () -> Unit, onEnd: () -> Unit) {
-    Row(Modifier.fillMaxWidth().background(CallPanelColor).padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Row(Modifier.weight(1f).heightIn(min = 56.dp).clickable(onClick = onReturn).padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Icon(if (sharing) Icons.Default.ScreenShare else Icons.Default.Call, null, tint = if (sharing) CallSharing else CallAccent)
-            Column {
+private fun CompactCallBar(name: String, status: String, sharing: String?, ending: Boolean, onReturn: () -> Unit, onEnd: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().background(CallPanelColor).padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(
+            Modifier.weight(1f).heightIn(min = 48.dp).clip(MaterialTheme.shapes.small)
+                .clickable(role = Role.Button, onClick = onReturn).padding(start = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Icon(if (sharing != null) Icons.Default.ScreenShare else Icons.Default.Call, null, tint = if (sharing != null) CallSharing else CallAccent)
+            Column(Modifier.weight(1f)) {
                 Text("Return to call · $name", color = BroTalkColors.Text, style = MaterialTheme.typography.labelLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text(if (sharing) "Screen sharing is on" else status, color = if (sharing) CallSharing else CallSecondary, style = MaterialTheme.typography.bodySmall)
+                Text(if (ending) status else sharing ?: status, color = if (!ending && sharing != null) CallSharing else CallSecondary,
+                    style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
-        FilledIconButton(onClick = onEnd, enabled = !ending, modifier = Modifier.size(48.dp), shape = MaterialTheme.shapes.small, colors = IconButtonDefaults.filledIconButtonColors(containerColor = CallDanger, contentColor = Color.White)) { Icon(Icons.Default.CallEnd, "End call") }
+        FilledIconButton(
+            onClick = onEnd,
+            enabled = !ending,
+            modifier = Modifier.size(48.dp),
+            shape = MaterialTheme.shapes.small,
+            colors = IconButtonDefaults.filledIconButtonColors(containerColor = CallDanger, contentColor = Color.White),
+        ) { Icon(Icons.Default.CallEnd, "End call") }
     }
 }
 
 @Composable
-private fun RingingCall(name: String, incoming: Boolean, video: Boolean, busy: Boolean, modifier: Modifier, onAccept: () -> Unit, onEnd: () -> Unit) {
-    BoxWithConstraints(modifier.fillMaxWidth()) {
-        val compact = maxHeight < 340.dp
+private fun RingingCall(
+    name: String, status: String, incoming: Boolean, video: Boolean, busy: Boolean,
+    onMinimize: () -> Unit, onAccept: () -> Unit, onEnd: () -> Unit,
+) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(CallBackground)) {
+        val compact = maxHeight < 420.dp
+        val iconsFit = !incoming || maxWidth / LocalDensity.current.fontScale >= 336.dp
         Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                CallAvatar(name, if (compact) 64.dp else 112.dp)
+            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(status, color = CallSecondary, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                MinimizeCallButton(onMinimize)
+            }
+            Column(
+                Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                BroTalkAvatar(name, if (compact) 64.dp else 112.dp)
                 Spacer(Modifier.height(if (compact) 12.dp else 24.dp))
                 Text(name, color = BroTalkColors.Text, style = if (compact) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
-                Text(if (incoming) "Incoming ${if (video) "video" else "voice"} call" else "Waiting for an answer…", color = CallSecondary, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 8.dp))
             }
-            Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 20.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                Button(onClick = onEnd, enabled = !busy, shape = MaterialTheme.shapes.small, colors = ButtonDefaults.buttonColors(containerColor = CallDanger, contentColor = Color.White), modifier = Modifier.weight(1f).heightIn(min = 56.dp)) {
-                    Icon(Icons.Default.CallEnd, null)
-                    Spacer(Modifier.width(8.dp))
+            Row(Modifier.widthIn(max = 480.dp).fillMaxWidth().padding(horizontal = 16.dp, vertical = 16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Button(
+                    onClick = onEnd, enabled = !busy, shape = MaterialTheme.shapes.small,
+                    colors = ButtonDefaults.buttonColors(containerColor = CallDanger, contentColor = Color.White),
+                    modifier = Modifier.weight(1f).heightIn(min = 56.dp), contentPadding = PaddingValues(8.dp),
+                ) {
+                    if (iconsFit) {
+                        Icon(Icons.Default.CallEnd, null)
+                        Spacer(Modifier.width(8.dp))
+                    }
                     Text(if (incoming) "Decline" else "Cancel")
                 }
                 if (incoming) {
-                    Button(onClick = onAccept, enabled = !busy, shape = MaterialTheme.shapes.small, colors = ButtonDefaults.buttonColors(containerColor = CallSharing, contentColor = CallBackground), modifier = Modifier.weight(1f).heightIn(min = 56.dp)) {
-                        Icon(if (video) Icons.Default.Videocam else Icons.Default.Call, null)
-                        Spacer(Modifier.width(8.dp))
+                    Button(
+                        onClick = onAccept, enabled = !busy, shape = MaterialTheme.shapes.small,
+                        colors = ButtonDefaults.buttonColors(containerColor = CallSharing, contentColor = CallBackground),
+                        modifier = Modifier.weight(1f).heightIn(min = 56.dp), contentPadding = PaddingValues(8.dp),
+                    ) {
+                        if (iconsFit) {
+                            Icon(if (video) Icons.Default.Videocam else Icons.Default.Call, null)
+                            Spacer(Modifier.width(8.dp))
+                        }
                         Text("Accept")
                     }
                 }
@@ -505,7 +643,12 @@ internal fun CallVideoStage(
     attach: ((TextureViewRenderer, Boolean) -> (() -> Unit))?,
 ) {
     BoxWithConstraints(modifier.clip(RoundedCornerShape(CallVideoCornerRadius)).background(Color.Black)) {
-        if (attach != null) {
+        if (attach == null) {
+            val avatarSize = if (maxHeight < 160.dp) 64.dp else 96.dp
+            Box(Modifier.fillMaxSize().background(CallPanelColor), contentAlignment = Alignment.Center) {
+                BroTalkAvatar(name, avatarSize)
+            }
+        } else {
             val fill = fillCamera && !remoteSharing
             key(fill) {
                 CallVideoSurface(attach, local = false, fill = fill, modifier = Modifier.align(Alignment.Center))
@@ -529,34 +672,39 @@ internal fun CallVideoStage(
                 }
             }
         }
-        Surface(modifier = Modifier.align(Alignment.BottomStart).padding(12.dp), color = CallPanelColor.copy(alpha = .85f), shape = RoundedCornerShape(8.dp)) {
-            Text(name, color = BroTalkColors.Text, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+    }
+}
+
+@Composable
+private fun CallControl(
+    label: String, icon: ImageVector, enabled: Boolean, selected: Boolean,
+    modifier: Modifier, showLabel: Boolean, danger: Boolean = false,
+    stateLabel: String = label, onClick: () -> Unit,
+) {
+    val color = when {
+        !enabled -> CallSecondary
+        selected -> CallAccent
+        else -> BroTalkColors.Text
+    }
+    val surface = when {
+        danger -> CallDanger
+        selected -> BroTalkColors.Raised
+        else -> CallPanelColor
+    }
+    Column(
+        modifier.clip(MaterialTheme.shapes.small).clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            Modifier.size(48.dp).background(if (enabled) surface else surface.copy(alpha = .45f), MaterialTheme.shapes.medium),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, stateLabel, tint = if (danger && enabled) Color.White else color, modifier = Modifier.size(24.dp))
+        }
+        if (showLabel) {
+            Text(label, color = color, style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 8.dp))
         }
     }
-}
-
-@Composable
-private fun CallControl(label: String, icon: ImageVector, enabled: Boolean, selected: Boolean, modifier: Modifier, danger: Boolean = false, stateLabel: String = label, onClick: () -> Unit) {
-    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
-        FilledIconButton(
-            onClick = onClick,
-            enabled = enabled,
-            modifier = Modifier.size(52.dp),
-            shape = MaterialTheme.shapes.small,
-            colors = IconButtonDefaults.filledIconButtonColors(
-                containerColor = if (danger) CallDanger else if (selected) BroTalkColors.Raised else CallPanelColor,
-                contentColor = if (danger) Color.White else if (selected) CallAccent else BroTalkColors.Text,
-                disabledContainerColor = if (danger) CallDanger.copy(alpha = .45f) else CallPanelColor,
-                disabledContentColor = CallSecondary.copy(alpha = .5f),
-            ),
-        ) { Icon(icon, stateLabel, modifier = Modifier.size(24.dp)) }
-        Text(label, color = if (enabled && selected) CallAccent else if (enabled) BroTalkColors.Text else CallSecondary, style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 8.dp))
-    }
-}
-
-@Composable
-private fun CallAvatar(name: String, size: Dp) {
-    BroTalkAvatar(name, size)
 }
 
 private class CallTexture(context: Context) : TextureViewRenderer(context) {
