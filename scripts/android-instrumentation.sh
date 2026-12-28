@@ -5,6 +5,7 @@ adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard
 adb shell input keyevent 82
 adb shell svc power stayon true
+adb shell settings put secure show_ime_with_hard_keyboard 1
 if [[ "${ANDROID_TEST_API:-}" == 35 ]]; then
   # The Pixel 2 has a 1080 px display. Exercise a 360 dp wide phone on API 35.
   adb shell wm density 480 || exit 1

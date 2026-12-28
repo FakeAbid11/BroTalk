@@ -33,9 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
@@ -341,11 +339,11 @@ private fun AuthScreen(onLogin: () -> Unit, onError: (String) -> Unit) {
     val keyboard=LocalSoftwareKeyboardController.current
     LaunchedEffect(call?.text("id"),callExpanded) { if(callExpanded) { keyboard?.hide();openDialog("") } }
     BackHandler(peer!=null&&!callExpanded){peer=null}
-    // A landscape keyboard can leave less than 120 dp for the conversation.
-    // Keep the recipient beside the draft until the full toolbar can return.
-    val compactComposer = peer != null && !callExpanded &&
-        LocalConfiguration.current.screenHeightDp < 500 &&
-        WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    // adjustResize may resize the root view instead of reporting an IME inset.
+    // Measure the remaining space after either kind of keyboard adjustment.
+    val chatVisible = signedIn && peer != null && !callExpanded
+    BoxWithConstraints(Modifier.fillMaxSize().then(if (chatVisible) Modifier.imePadding() else Modifier)) {
+    val compactComposer = chatVisible && maxHeight < 240.dp
     Scaffold(snackbarHost={SnackbarHost(snackbar)},containerColor=Background,contentWindowInsets=WindowInsets.safeDrawing,topBar={if(signedIn&&!callExpanded&&!compactComposer)TopAppBar(title={Text(if(peer!=null)selected?.text("username")?:"Conversation" else "BroTalk",style=MaterialTheme.typography.titleLarge,maxLines=1,overflow=TextOverflow.Ellipsis)},navigationIcon={if(peer!=null)ActionIcon("Back",Icons.AutoMirrored.Filled.ArrowBack){peer=null}},colors=TopAppBarDefaults.topAppBarColors(containerColor=Panel),actions={
         if (peer != null) {
             if (call == null) {
@@ -387,8 +385,8 @@ private fun AuthScreen(onLogin: () -> Unit, onError: (String) -> Unit) {
     })}){padding->
         if(!signedIn){AuthScreen({authRevision=Api.sessionRevision;signedIn=true},{error=it});return@Scaffold}
         Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).then(if(callExpanded)Modifier else Modifier.imePadding())){
-            if(CallRuntime.notice.isNotEmpty())Text(CallRuntime.notice,color=BroTalkColors.Secondary,style=MaterialTheme.typography.bodyMedium,modifier=Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=8.dp))
-            if(reconnecting)Text("Reconnecting…",color=BroTalkColors.Secondary,style=MaterialTheme.typography.bodySmall,modifier=Modifier.fillMaxWidth().background(BroTalkColors.Raised).padding(horizontal=16.dp,vertical=8.dp))
+            if(!compactComposer && CallRuntime.notice.isNotEmpty())Text(CallRuntime.notice,color=BroTalkColors.Secondary,style=MaterialTheme.typography.bodyMedium,modifier=Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=8.dp))
+            if(!compactComposer && reconnecting)Text("Reconnecting…",color=BroTalkColors.Secondary,style=MaterialTheme.typography.bodySmall,modifier=Modifier.fillMaxWidth().background(BroTalkColors.Raised).padding(horizontal=16.dp,vertical=8.dp))
             // Keep the same call host mounted while switching between video and chat.
             if(call!=null)key(call.text("id")){CallHost(call,me?.text("id")?:Api.me,people,activity,expandedCall,{expandedCall=it},{foregroundSync?.requestSnapshot()},{error=it})}
             if(!callExpanded){
@@ -482,7 +480,7 @@ private fun AuthScreen(onLogin: () -> Unit, onError: (String) -> Unit) {
                         }
                     }
                 }
-                if(selected?.text("typing_peer")==Api.me&&runCatching {Instant.parse(selected.text("typing_at")).toEpochMilli()>System.currentTimeMillis()-6000}.getOrDefault(false))Text("${selected.text("username")} is typing…",style=MaterialTheme.typography.bodySmall,color=BroTalkColors.Muted,modifier=Modifier.padding(horizontal=16.dp,vertical=4.dp))
+                if(!compactComposer && selected?.text("typing_peer")==Api.me&&runCatching {Instant.parse(selected.text("typing_at")).toEpochMilli()>System.currentTimeMillis()-6000}.getOrDefault(false))Text("${selected.text("username")} is typing…",style=MaterialTheme.typography.bodySmall,color=BroTalkColors.Muted,modifier=Modifier.padding(horizontal=16.dp,vertical=4.dp))
                 var lastTyping by remember(account, peer) { mutableLongStateOf(0) }
                 HorizontalDivider(color = BroTalkColors.Border)
                 Row(
@@ -604,6 +602,7 @@ private fun AuthScreen(onLogin: () -> Unit, onError: (String) -> Unit) {
             }
             }
         }
+    }
     }
     if(modal=="add")AlertDialog(
         onDismissRequest={openDialog("")},title={Text("Add a friend")},

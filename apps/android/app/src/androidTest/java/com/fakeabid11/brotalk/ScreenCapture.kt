@@ -11,19 +11,27 @@ internal fun captureDisplay(name: String) {
     // Slow emulator boots can leave a system timeout above the app. Match only
     // known system dialog titles. A BroTalk timeout must still fail the test.
     val waitButton = By.res("android", "aerr_wait")
-    val bootTimeout = By.text(java.util.regex.Pattern.compile("(System UI|Pixel Launcher) isn['’]t responding.*"))
-    for (attempt in 1..3) {
-        if (!device.hasObject(waitButton) || !device.hasObject(bootTimeout)) break
-        device.findObject(waitButton)?.click()
-        device.wait(Until.gone(waitButton), 5_000)
-        device.waitForIdle(1_000)
-    }
     val errorDialog = By.res("android", "aerr_close")
     val permissions = By.pkg("com.android.permissioncontroller")
-    val obstructed = device.hasObject(waitButton) || device.hasObject(errorDialog) ||
-        device.hasObject(permissions)
-    // UiAutomation executes a single command, without a shell to interpret &&.
-    val result = device.executeShellCommand("screencap -p /sdcard/Download/brotalk-ci/$name.png")
-    check(result.isBlank()) { "Could not capture $name ($result)" }
-    check(!obstructed) { "A system dialog covers $name. Inspect the emulator screenshot." }
+    val launcherTimeout = By.textStartsWith("Pixel Launcher isn")
+    val systemTimeout = By.textStartsWith("System UI isn")
+    fun covered() = device.hasObject(waitButton) || device.hasObject(errorDialog) ||
+        device.hasObject(permissions) || device.hasObject(launcherTimeout) || device.hasObject(systemTimeout)
+    for (attempt in 1..3) {
+        if (device.hasObject(waitButton)) {
+            when {
+                device.hasObject(launcherTimeout) -> device.findObject(errorDialog)?.click()
+                device.hasObject(systemTimeout) -> device.findObject(waitButton)?.click()
+            }
+            device.wait(Until.gone(waitButton), 5_000)
+            device.waitForIdle(1_000)
+        }
+        // A launcher timeout can appear between the accessibility check and screencap.
+        val obstructed = covered()
+        val result = device.executeShellCommand("screencap -p /sdcard/Download/brotalk-ci/$name.png")
+        check(result.isBlank()) { "Could not capture $name ($result)" }
+        if (!obstructed && !covered()) return
+        if (!device.hasObject(launcherTimeout) && !device.hasObject(systemTimeout)) break
+    }
+    error("A system dialog covers $name. Inspect the emulator screenshot.")
 }

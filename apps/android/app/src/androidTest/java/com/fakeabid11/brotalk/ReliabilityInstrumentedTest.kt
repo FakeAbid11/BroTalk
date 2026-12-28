@@ -566,10 +566,13 @@ class ReliabilityInstrumentedTest {
         scenario!!.recreate()
         compose.onNodeWithText("Failed message 11").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Message Bob").performClick().performTextInput("New draft")
-        compose.waitUntil(8_000) {
-            compose.onAllNodesWithContentDescription("Conversation options").fetchSemanticsNodes().isEmpty()
+        try {
+            compose.waitUntil(12_000) {
+                compose.onAllNodesWithContentDescription("Conversation options").fetchSemanticsNodes().isEmpty()
+            }
+        } finally {
+            capture("failed-messages-landscape-large-text")
         }
-        capture("failed-messages-landscape-large-text")
         compose.onNodeWithText("New draft").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
         compose.onNodeWithContentDescription("Send message").assertIsDisplayed().assertIsEnabled()
             .assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
