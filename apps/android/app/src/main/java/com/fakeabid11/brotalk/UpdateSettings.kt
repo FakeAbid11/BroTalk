@@ -189,6 +189,12 @@ internal fun rememberUpdates(
             else -> "Check for updates"
         },
         !blocked,
-        onClick = if (update != null) install else { { nextCheck = 0L; checkNumber++ } },
+        onClick = {
+            if (update != null) install()
+            else {
+                nextCheck = 0L
+                checkNumber += 1
+            }
+        },
     )
 }
