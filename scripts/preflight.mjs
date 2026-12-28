@@ -34,6 +34,35 @@ if (
   )
 )
   throw new Error("Firebase Android package must be com.fakeabid11.brotalk");
+// Normal pushes only read project status. A manual recovery run can unpause
+// the configured project before checking the pooler and Auth endpoints.
+const projectUrl = `https://api.supabase.com/v1/projects/${e.SUPABASE_PROJECT_REF}`;
+const projectHeaders = { Authorization: `Bearer ${e.SUPABASE_ACCESS_TOKEN}` };
+async function projectStatus() {
+  const response = await fetch(projectUrl, { headers: projectHeaders, signal: AbortSignal.timeout(20000) });
+  if (!response.ok) throw new Error(`Cannot read Supabase project status (${response.status})`);
+  const { status } = await response.json();
+  if (!/^[A-Z_]{2,32}$/.test(status)) throw new Error("Unexpected Supabase project status");
+  console.log(`Supabase project status: ${status}`);
+  return status;
+}
+let status = await projectStatus();
+if (status === "INACTIVE") {
+  if (e.RESUME_SUPABASE !== "true" || e.GITHUB_EVENT_NAME !== "workflow_dispatch")
+    throw new Error("Supabase is paused. Run Verify and build manually with resume_supabase enabled.");
+  const resume = await fetch(projectUrl + "/restore", {
+    method: "POST", headers: projectHeaders, signal: AbortSignal.timeout(30000),
+  });
+  if (!resume.ok) throw new Error(`Supabase resume failed (${resume.status}). Check the project dashboard.`);
+  console.log("Requested resume of the paused project.");
+  status = "RESTORING";
+}
+const deadline = Date.now() + 8 * 60_000;
+while (["INACTIVE", "RESTORING", "COMING_UP", "RESTARTING", "ACTIVE_UNHEALTHY"].includes(status) && Date.now() < deadline) {
+  await new Promise((resolve) => setTimeout(resolve, 15_000));
+  status = await projectStatus();
+}
+if (status !== "ACTIVE_HEALTHY") throw new Error(`Supabase project is not ready (${status})`);
 const management = await fetch(
   `https://api.supabase.com/v1/projects/${e.SUPABASE_PROJECT_REF}/config/auth`,
   { headers: { Authorization: `Bearer ${e.SUPABASE_ACCESS_TOKEN}` } },

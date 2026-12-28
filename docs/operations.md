@@ -26,6 +26,8 @@ The app's records and media devices must remain accessible over the Internet. Th
 
 ## Recovery
 
+When the free Supabase project is paused, ordinary pushes report its state and stop the service check. In **Actions → Verify and build → Run workflow**, choose the intended branch and enable **Resume the existing Supabase project if paused for inactivity**. This requests a resume only for an inactive project and waits for healthy status. It does not change the plan. The workflow still checks the primary pooler, Auth, Firebase and LiveKit. If Supabase rejects resuming, check the project dashboard for the reason.
+
 The owner can recover their account from Supabase SQL Editor using their administrative project access. Find the ID of `FakeAbid` in `public.profiles` and generate a reset code with the protected `public.command` function as the database administrator. Never grant clients direct execute access to that function. Re-enable the profile and remove a Supabase Auth ban if needed.
 
 Only apply reviewed migrations. Back up important data before changing schemas. Free Supabase does not include automatic database backups. Keep backups encrypted outside the repository. Short-lived call signals can be purged by the service-only `public.maintenance()` function.

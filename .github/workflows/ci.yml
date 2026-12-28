@@ -3,6 +3,12 @@ on:
   push:
     branches: [feat/brotalk-v1, "fix/**", "codex/**", main]
   workflow_dispatch:
+    inputs:
+      resume_supabase:
+        description: Resume the existing Supabase project if paused for inactivity
+        required: false
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -34,7 +40,7 @@ jobs:
           retention-days: 3
   checks:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 23
     services:
       postgres:
         image: postgres:17
@@ -59,6 +65,7 @@ jobs:
       - name: Verify hosted service configuration
         run: node scripts/preflight.mjs
         env:
+          RESUME_SUPABASE: ${{ github.event_name == 'workflow_dispatch' && inputs.resume_supabase }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
           SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
