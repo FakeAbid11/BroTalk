@@ -28,7 +28,7 @@ In a chat, hover or focus a message on Windows, or tap its text on Android, to c
 
 **Missed calls** shows up to 50 recent unanswered incoming calls from current friends. Select the message icon to open a chat. Calls you answered or declined are excluded.
 
-During a call, the quality rating uses measured round-trip time and reported audio loss. Direct ping is to your friend. Relay ping is to the media server. Choose **Game overlay** in the Windows call bar for a small always-on-top window. Drag the name to move it and press Escape to restore BroTalk. On supported Android devices use **More → Game overlay** for system picture-in-picture. Expand it to return to the call. Closing the Android overlay leaves the call running.
+During a call, the quality rating uses measured round-trip time and reported audio loss. Direct ping is to your friend. Relay ping is to the media server. Choose **Game overlay** in the Windows call bar for a small always-on-top window. Drag the caller name or status row to move it. Use M for mute, V for camera and S for sharing, or Escape to restore BroTalk. On supported Android devices use **More → Game overlay** for picture-in-picture. Tap its system actions to mute or end the call. Expand it to return to the full call, or dismiss it to keep the call running in the background.
 
 See [operations](docs/operations.md) for account recovery, signing backups, and free quotas, [call audio](docs/call-audio.md) for microphone noise suppression settings, and [verification](docs/verification.md) for automated results and remaining device checks.
 

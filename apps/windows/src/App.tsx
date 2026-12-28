@@ -706,6 +706,27 @@ function CallView({
       document.querySelector<HTMLElement>("#call-options:popover-open")?.hidePopover();
       onError(e.message);
     });
+  useEffect(() => {
+    if (!overlay.enabled) return;
+    const shortcut = (event: KeyboardEvent) => {
+      // The overlay has no text fields, so keep the common call controls close at hand.
+      // Modifier combinations are left to the operating system and other apps.
+      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+      const key = event.key.toLowerCase();
+      if (key === "m" && controller.current) {
+        event.preventDefault();
+        execute(() => controller.current!.toggleMute());
+      } else if (key === "v" && controller.current) {
+        event.preventDefault();
+        execute(() => controller.current!.enableCamera(!media?.camera));
+      } else if (key === "s" && controller.current && (media?.sharing || media?.canShare)) {
+        event.preventDefault();
+        execute(() => controller.current!.share(quality, fps));
+      }
+    };
+    window.addEventListener("keydown", shortcut);
+    return () => window.removeEventListener("keydown", shortcut);
+  }, [overlay.enabled, media?.camera, media?.sharing, media?.canShare, quality, fps]);
   if (call.status === "ringing")
     return (
       <div className="call-panel ringing">
@@ -848,7 +869,7 @@ function CallView({
       </div>
       <div className="call-buttons">
         {overlay.enabled && (
-          <IconButton title="Restore BroTalk" onClick={() => overlay.setEnabled(false)}><Maximize2 size={18} /></IconButton>
+          <IconButton title="Restore BroTalk (Escape)" onClick={() => overlay.setEnabled(false)}><Maximize2 size={18} /></IconButton>
         )}
         <button
           type="button"
@@ -909,8 +930,11 @@ function CallView({
         <p className="sharing-label">Your screen is being shared</p>
       )}
       {overlay.enabled && (
-        <div className="overlay-hint" onMouseDown={(event) => { if (event.button === 0) dragOverlay(); }}>
-          {media?.microphone.error ? "Microphone error" : media?.sharing ? "Sharing screen" : media?.camera ? "Camera on" : "BroTalk"} · Drag to move · Esc to restore
+        <div className="overlay-hint" role="status" aria-live="polite"
+          onMouseDown={(event) => { if (event.button === 0) dragOverlay(); }}>
+          {media?.microphone.error ? "Microphone error" : media?.sharing ? "Sharing screen" : media?.camera ? "Camera on" : "Call active"}
+          <span aria-hidden="true"> · Drag to move · M mute · V camera · S share · Esc exit</span>
+          <span className="sr-only">Drag the overlay to move it. Use M to mute, V to toggle the camera, S to share your screen, or Escape to restore BroTalk.</span>
         </div>
       )}
     </div>

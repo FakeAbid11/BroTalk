@@ -38,20 +38,36 @@ class AppearanceInstrumentedTest {
 
     @Test fun gameOverlayUsesOnlyCallDetailsAndFollowsMuteState() {
         val muted = mutableStateOf(true)
+        val route = mutableStateOf("direct")
+        val quality = mutableStateOf<String?>(CallQuality(43, 0.0).label)
+        val connectionStatus = mutableStateOf("Connected directly")
         compose.setContent {
             BroTalkTheme {
                 Box(Modifier.size(200.dp, 100.dp)) {
-                    GameOverlayContent("Bob", if (muted.value) MicrophoneState.Muted else MicrophoneState.Live,
-                        CallQuality(43, 0.0).label, !muted.value)
+                    GameOverlayContent(
+                        name = "Bob",
+                        mic = if (muted.value) MicrophoneState.Muted else MicrophoneState.Live,
+                        quality = quality.value,
+                        sharing = !muted.value,
+                        connectionStatus = connectionStatus.value,
+                        transport = route.value,
+                    )
                 }
             }
         }
         compose.onNodeWithText("Bob").assertIsDisplayed()
-        compose.onNodeWithText("Good · 43 ms").assertIsDisplayed()
+        compose.onNodeWithText("Direct · Good · 43 ms").assertIsDisplayed()
         compose.onNodeWithText("Muted").assertIsDisplayed()
         captureDisplay("game-overlay")
-        compose.runOnIdle { muted.value = false }
-        compose.onNodeWithText("Mic on · Sharing").assertIsDisplayed()
+        compose.runOnIdle {
+            muted.value = false
+            route.value = "livekit"
+            quality.value = null
+            connectionStatus.value = "Reconnecting fallback"
+        }
+        compose.onNodeWithText("Mic on").assertIsDisplayed()
+        compose.onNodeWithText("Sharing screen").assertIsDisplayed()
+        compose.onNodeWithText("Relay · Reconnecting fallback").assertIsDisplayed()
     }
 
     @Test fun updatePromptCanBeDeferredInEitherTheme() {
