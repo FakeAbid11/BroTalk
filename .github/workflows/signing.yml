@@ -3,22 +3,43 @@ on: workflow_dispatch
 permissions:
   contents: read
 jobs:
-  signing:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    env:
-      OWNER_SETUP_CODE: ${{ secrets.OWNER_SETUP_CODE }}
+  migrate:
+    if: github.ref == 'refs/heads/codex/owner-setup-migration'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
         with:
-          distribution: temurin
-          java-version: "17"
-      - name: Generate signing identity
-        run: keytool -genkeypair -keystore /tmp/brotalk.jks -alias brotalk -keyalg RSA -keysize 3072 -validity 10000 -dname 'CN=BroTalk, OU=Personal, O=BroTalk, C=BD' -storepass:env OWNER_SETUP_CODE -keypass:env OWNER_SETUP_CODE
-      - run: node scripts/signing.mjs encrypt /tmp/brotalk.jks android-signing.enc.json
+          persist-credentials: false
+      - name: Verify the original v0.1.9 release and capture its public signer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release download v0.1.9 -p app-release.apk -D "$RUNNER_TEMP"
+          echo "6ccfa6624a89ef001477ca2c8d2dda50414ea9001f0d8c1348dd8e3eae586bb0  $RUNNER_TEMP/app-release.apk" | sha256sum -c -
+          apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          "$apksigner" verify --print-certs "$RUNNER_TEMP/app-release.apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' > "$RUNNER_TEMP/signer"
+          grep -Ex '[0-9a-f]{64}' "$RUNNER_TEMP/signer"
+      - name: Reprotect the existing private key and certificate
+        env:
+          OWNER_SETUP_CODE: ${{ secrets.OWNER_SETUP_CODE }}
+          ANDROID_SIGNING_PASSWORD: ${{ secrets.ANDROID_SIGNING_PASSWORD }}
+          ANDROID_SIGNING_ENCRYPTION_KEY: ${{ secrets.ANDROID_SIGNING_ENCRYPTION_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          trap 'rm -f "$RUNNER_TEMP/original.jks" "$RUNNER_TEMP/new.p12"' EXIT
+          : "${OWNER_SETUP_CODE:?}" "${ANDROID_SIGNING_PASSWORD:?}" "${ANDROID_SIGNING_ENCRYPTION_KEY:?}"
+          node scripts/signing.mjs decrypt ci/android-signing.enc.json "$RUNNER_TEMP/original.jks"
+          keytool -importkeystore -noprompt -srckeystore "$RUNNER_TEMP/original.jks" -srcstorepass:env OWNER_SETUP_CODE -srcalias brotalk -srckeypass:env OWNER_SETUP_CODE -destkeystore "$RUNNER_TEMP/new.p12" -deststoretype PKCS12 -deststorepass:env ANDROID_SIGNING_PASSWORD -destkeypass:env ANDROID_SIGNING_PASSWORD
+          keytool -exportcert -alias brotalk -keystore "$RUNNER_TEMP/new.p12" -storepass:env ANDROID_SIGNING_PASSWORD | sha256sum | cut -d' ' -f1 | diff - "$RUNNER_TEMP/signer"
+          OWNER_SETUP_CODE="$ANDROID_SIGNING_ENCRYPTION_KEY" node scripts/signing.mjs encrypt "$RUNNER_TEMP/new.p12" "$RUNNER_TEMP/android-signing.enc.json"
       - uses: actions/upload-artifact@v4
         with:
-          name: android-signing-encrypted
-          path: android-signing.enc.json
-          retention-days: 3
+          name: migrated-encrypted-identity
+          path: |
+            ${{ runner.temp }}/android-signing.enc.json
+            ${{ runner.temp }}/signer
+          if-no-files-found: error
+          retention-days: 1
