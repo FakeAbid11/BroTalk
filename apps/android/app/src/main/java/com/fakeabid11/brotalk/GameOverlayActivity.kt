@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.drawable.Icon as SystemIcon
+import android.os.Build
 import android.os.Bundle
 import android.util.Rational
 import android.widget.Toast
@@ -100,11 +101,13 @@ class GameOverlayActivity : ComponentActivity() {
                 endIntent,
             ).apply { isEnabled = !engine.isStopped },
         )
-        return PictureInPictureParams.Builder()
+        val params = PictureInPictureParams.Builder()
             .setAspectRatio(Rational(2, 1))
             .setActions(actions)
-            .setTitle("BroTalk call with $name")
-            .build()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            params.setTitle("BroTalk call with $name")
+        }
+        return params.build()
     }
 
     private fun updatePictureInPictureParams(name: String, engine: CallEngine) {
