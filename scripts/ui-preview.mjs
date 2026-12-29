@@ -1317,7 +1317,12 @@ try {
       const accepted = { ...call, caller: friend, callee: me, status: "active", updated_at: new Date().toISOString() };
       acceptance.release(accepted);
       await acceptance.completed;
-      await eventually(() => fixture.requests.some((item) => item.action === "call_end" && item.body.id === call.id), "A late successful accept is ended after local cancellation");
+      await eventually(() => fixture.replies.some((item) => item.action === "call_end" && item.body.id === call.id && item.status === 200), "A late successful accept is ended after local cancellation");
+      // The browser still has to process the response after the fixture sends it.
+      await page.waitForFunction(({ actor, id }) => {
+        const saved = JSON.parse(localStorage.getItem("brotalk.call-cleanup") || "[]");
+        return !saved.some(marker => marker.actor === actor && marker.callId === id);
+      }, { actor: me, id: call.id }, { timeout: 5000 });
       assert.equal((await cleanupMarkers(page)).some((marker) => marker.actor === me && marker.callId === call.id), false, "Successful late cleanup clears its exact marker");
       assert.equal(await page.evaluate(() => window.__fixtureTracks.length), 0, "Cancelled late acceptance does not reopen media");
       await capture(page, `incoming-accept-cancelled-late-success-${suffix}`);
