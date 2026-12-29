@@ -25,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -62,7 +63,6 @@ private val CallPreviewCornerRadius = 12.dp
 
 private enum class CallSheet { More, Share }
 private class CallLifetime { var alive = true }
-private data class ShareRequest(val engine: CallEngine, val next: ScreenShare, val replacing: ScreenShare?)
 
 /** Remains mounted for the whole call, including while only the compact bar is visible. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -90,16 +90,17 @@ internal fun CallHost(
     val engine = CallRuntime.coordinator?.takeIf { it.session.isCurrent() && it.call?.text("id") == id }?.media?.engine
     val session = remember(id) { CallSession.capture() }
     var sheet by remember(id) { mutableStateOf<CallSheet?>(null) }
-    var width by remember(id) { mutableIntStateOf(1080) }
-    var fps by remember(id) { mutableIntStateOf(30) }
-    var deviceAudio by remember(id) { mutableStateOf(false) }
+    var width by rememberSaveable(id) { mutableIntStateOf(1080) }
+    var fps by rememberSaveable(id) { mutableIntStateOf(30) }
+    var deviceAudio by rememberSaveable(id) { mutableStateOf(false) }
     var fillCamera by remember(id) { mutableStateOf(false) }
     var ending by remember(id) { mutableStateOf(false) }
     var accepting by remember(id) { mutableStateOf(false) }
     var cameraBusy by remember(id) { mutableStateOf(false) }
-    var shareBusy by remember(id) { mutableStateOf(false) }
+    val shareBusy = engine?.screenShare?.busy == true
     var pendingCamera by remember(id) { mutableStateOf<CallEngine?>(null) }
-    var pendingShare by remember(id) { mutableStateOf<ShareRequest?>(null) }
+    // Restore the same opaque request ID as the activity result launcher after rotation.
+    var selection by rememberSaveable(id) { mutableStateOf<String?>(null) }
 
     fun isCurrent(candidate: CallEngine): Boolean = lifetime.alive && !ending &&
         session.isCurrent() && latestStatus == "active" && engine === candidate && !candidate.isStopped
@@ -144,21 +145,15 @@ internal fun CallHost(
         }
     }
     val projection = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        val request = pendingShare
-        pendingShare = null
+        val request = selection ?: return@rememberLauncherForActivityResult
+        selection = null
+        val current = engine ?: return@rememberLauncherForActivityResult
         val data = result.data
-        if (request != null && isCurrent(request.engine) && result.resultCode == Activity.RESULT_OK && data != null) {
-            request.engine.launch {
-                try {
-                    if (isCurrent(request.engine)) {
-                        request.engine.share(data, request.next, request.replacing)
-                    }
-                } finally {
-                    shareBusy = false
-                }
-            }
-        } else {
-            shareBusy = false
+        when {
+            !isCurrent(current) || CallRuntime.coordinator?.media?.engine !== current ||
+                result.resultCode != Activity.RESULT_OK -> current.screenShare.cancel(request)
+            data == null -> current.screenShare.cancel(request, "Screen selection expired. Choose a screen again.")
+            else -> current.share(request, data)
         }
     }
 
@@ -181,7 +176,8 @@ internal fun CallHost(
         CallAlerts.actionStarted(id)
         accepting = false
         pendingCamera = null
-        pendingShare = null
+        selection?.let { engine?.screenShare?.cancel(it) }
+        selection = null
         sheet = null
         CallRuntime.end(context, id, session)
         refresh()
@@ -207,32 +203,22 @@ internal fun CallHost(
     fun stopSharing() {
         val current = engine ?: return
         val active = current.activeShare ?: return
-        if (shareBusy || !isCurrent(current)) return
-        shareBusy = true
-        current.launch {
-            try {
-                current.stopShare(active)
-                sheet = null
-            }
-            finally { shareBusy = false }
-        }
+        if (current.screenShare.busy || !isCurrent(current)) return
+        sheet = null
+        current.stopShare(active)
     }
 
     fun chooseScreen() {
         val current = engine ?: return
-        if (shareBusy || !isCurrent(current)) return
-        val active = current.activeShare
-        val next = if (active == null) ScreenShare(width, fps, deviceAudio)
-            else ScreenShare(active.width, active.fps, active.deviceAudio)
-        pendingShare = ShareRequest(current, next, active)
-        shareBusy = true
+        if (selection != null || !isCurrent(current)) return
+        val request = current.screenShare.choose(width, fps, deviceAudio) ?: return
+        selection = request
         sheet = null
         try {
             projection.launch(activity.getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent())
         } catch (error: Exception) {
-            pendingShare = null
-            shareBusy = false
-            reportError(error.message ?: "Could not request screen sharing")
+            selection = null
+            current.screenShare.cancel(request, "Couldn’t open the screen picker. Try again.")
         }
     }
 
@@ -248,7 +234,7 @@ internal fun CallHost(
     LaunchedEffect(engine, engine?.isStopped) {
         if (engine?.isStopped == true && !ending) {
             pendingCamera = null
-            pendingShare = null
+            selection = null
             sheet = null
             refresh()
         }
@@ -313,7 +299,7 @@ internal fun CallHost(
                     )
                 }
                 NoiseSuppressionSwitch(Modifier.padding(horizontal = 16.dp), engine = current, enabled = enabled)
-                current?.error?.takeIf { it.isNotEmpty() }?.let { message ->
+                listOfNotNull(current?.screenShare?.error, current?.error).filter { it.isNotEmpty() }.forEach { message ->
                     Text(message, color = BroTalkColors.ErrorText, style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp))
                 }
@@ -434,7 +420,7 @@ internal fun CallHost(
                     Text("Choose the quality here, then pick what to share in Android", color = CallSecondary, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 8.dp))
                     val canEdit = !shareBusy
                     Spacer(Modifier.height(24.dp))
-                    Text("Resolution", style = MaterialTheme.typography.titleSmall)
+                    Text("Maximum resolution", style = MaterialTheme.typography.titleSmall)
                     CallChoices(listOf(720, 1080, 1440, 0), width, canEdit, label = { if (it == 0) "Source" else "${it}p" }) { width = it }
                     Spacer(Modifier.height(16.dp))
                     Text("Frame rate", style = MaterialTheme.typography.titleSmall)
@@ -482,7 +468,7 @@ internal fun ActiveSharePanel(
     onChange: () -> Unit,
     onStop: () -> Unit,
 ) {
-    val resolution = if (active.width == 0) "Source" else "${active.width}p"
+    val resolution = if (active.width == 0) "Source" else "Up to ${active.width}p"
     Text("Share your screen", style = MaterialTheme.typography.headlineSmall)
     Text(
         "Choose what to share in Android. Your current screen may stay visible while you choose.",
@@ -520,6 +506,7 @@ private fun ActiveShareControls(
 }
 
 private fun CallEngine.sharingLabel(): String = when {
+    screenShare.stopUnconfirmed -> "Screen sharing may still be active"
     !sharingAudio -> "Sharing your screen"
     muted -> "Sharing screen · device audio muted"
     else -> "Sharing screen and device audio"

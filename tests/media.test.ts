@@ -525,6 +525,64 @@ test("a failed screen-share announcement releases both screen and audio capture"
   media.stop();
 });
 
+test("stopping releases capture immediately and waits for a delayed start announcement", async (t) => {
+  const fake = fakeLiveKit(), video = track("video"), audio = track("audio");
+  const sent: boolean[] = [], received: boolean[] = [];
+  let started!: () => void, deliver!: () => void, state!: MediaState;
+  const inFlight = new Promise<void>(resolve => { started = resolve; });
+  const delayed = new Promise<void>(resolve => { deliver = resolve; });
+  t.mock.method(devices, "getUserMedia", async () => stream(track("audio")));
+  t.mock.method(devices, "getDisplayMedia", async () => stream(video, audio));
+  t.mock.method(globalThis, "fetch", async (_url: string | URL | Request, init?: RequestInit) => {
+    const { action, body } = JSON.parse(init!.body as string);
+    if (action === "call_media") {
+      sent.push(body.sharing);
+      if (body.sharing) { started(); await delayed; }
+      received.push(body.sharing);
+    }
+    return Response.json({ url: "wss://example.invalid", token: "test" });
+  });
+  const media = new CallMedia({ ...call, transport: "livekit" }, "me", next => { state = next; }, async () => fake.sdk);
+  try {
+    await media.start();
+    const starting = media.share("Auto", 30);
+    await inFlight;
+    const stopping = media.stopShare();
+    assert.equal(video.readyState, "ended");
+    assert.equal(audio.readyState, "ended");
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.deepEqual(sent, [true]);
+    assert.deepEqual(fake.rooms[0].displays, []);
+    deliver();
+    await Promise.all([starting, stopping]);
+    assert.deepEqual(received, [true, false]);
+    assert.equal(state.sharing, false);
+    assert.equal(state.canShare, true);
+  } finally { deliver(); media.stop(); }
+});
+
+test("LiveKit publishes screen video first even when the first track is ended audio", async (t) => {
+  const fake = fakeLiveKit(), video = track("video"), audio = track("audio");
+  audio.stop();
+  let selection = stream(audio, video), state!: MediaState;
+  t.mock.method(devices, "getUserMedia", async () => stream(track("audio")));
+  t.mock.method(devices, "getDisplayMedia", async () => selection);
+  t.mock.method(globalThis, "fetch", async () => Response.json({ url: "wss://example.invalid", token: "test" }));
+  const media = new CallMedia({ ...call, transport: "livekit" }, "me", next => { state = next; }, async () => fake.sdk);
+  try {
+    await media.start();
+    await media.share("Auto", 30);
+    assert.deepEqual(fake.rooms[0].displays, [video]);
+    assert.equal(state.sharing, true);
+    const nextVideo = track("video"), nextAudio = track("audio");
+    selection = stream(nextAudio, nextVideo);
+    await media.changeScreen("Auto", 30);
+    assert.deepEqual(fake.rooms[0].displays, [nextVideo, nextAudio]);
+    await media.stopShare();
+    assert.deepEqual(fake.rooms[0].displays, []);
+  } finally { media.stop(); }
+});
+
 test("changing a LiveKit share keeps the call active, removes old audio and ignores stale end events", async (t) => {
   const fake = fakeLiveKit(), announced: boolean[] = [];
   const first = track("video"), audio = track("audio"), second = track("video");

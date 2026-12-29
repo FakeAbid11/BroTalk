@@ -1696,6 +1696,11 @@ main:has(.game-overlay) > :not(.game-overlay),
   line-height: 16px;
   white-space: nowrap;
 }
+.overlay-hint[role="alert"] {
+  color: var(--error);
+  font-size: 12px;
+  font-weight: 500;
+}
 @media (prefers-reduced-motion: reduce) {
   * {
     scroll-behavior: auto !important;

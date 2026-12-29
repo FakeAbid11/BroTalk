@@ -1,5 +1,11 @@
 # Verification record
 
+## v0.1.16
+
+Windows media tests delay a start announcement and stop the share before it returns. Check that capture ends immediately and the last message received by the server reports sharing off. The relay test puts an ended audio track ahead of live video. Browser previews simulate failed changes that either preserve the old source or stop sharing.
+
+On physical devices, repeat quick starts and stops during direct and relayed calls. Verify that the remote camera returns, the system capture indicator clears, and the game overlay reports which screen is visible after a failed switch. On Android, retry a failed change and compare the quality limit with a lower-resolution source. Check the system picker after the activity is recreated.
+
 ## v0.1.15
 
 The Windows browser fixture uses synthetic displays in the full call and game overlay. It switches from a monitor with sound to a window without sound, cancels a second change and stops sharing. Android instrumentation checks separate Change screen and Stop sharing controls and their busy state.

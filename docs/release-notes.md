@@ -1,3 +1,9 @@
+BroTalk v0.1.16 fixes screen sharing on Windows and Android (version code 18).
+
+- On Windows, stopping a share immediately releases the screen and audio. BroTalk sends the start and stop messages in order, even on a slow connection. A relay call can still share video if its optional audio track has already ended.
+- The Windows game overlay tells you whether a failed switch left the previous screen visible or stopped sharing.
+- On Android, BroTalk checks that capture has stopped after a failed start, clears old sharing errors after a successful retry and labels the selected quality as a limit.
+
 BroTalk v0.1.15 lets you change the shared screen during a call (version code 17).
 
 - On Windows, select **Change screen** below the call controls or use the two arrows in the game overlay to pick another display or window. Switching to a source without audio also stops the previous source’s audio.

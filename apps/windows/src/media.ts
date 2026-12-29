@@ -47,6 +47,7 @@ export class CallMedia {
   private sharePending = false;
   private shareStopping = false;
   private sharePublished = false;
+  private shareAnnouncements: Promise<void> = Promise.resolve();
   private transceivers: RTCRtpTransceiver[] = [];
   private cursor = 0;
   private stopped = false;
@@ -503,7 +504,7 @@ export class CallMedia {
       this.capture = undefined;
       this.sharePublished = false;
       capture.getTracks().forEach((track) => track.stop());
-      void this.request("call_media", { id: this.call.id, sharing: false }).catch(() => {});
+      void this.announceSharing(false);
     }
     void room.disconnect(false).catch(() => {});
     this.remote.getTracks().forEach((track) => this.remote.removeTrack(track));
@@ -818,6 +819,17 @@ export class CallMedia {
       }
     });
   }
+  // The server applies call_media in arrival order. Serialize only the network
+  // writes so a slow start can never delay turning off the capture devices.
+  private announceSharing(sharing: boolean) {
+    const sent = this.shareAnnouncements.then(async () => {
+      if (this.stopped || (sharing && !this.capture)) return;
+      await this.request("call_media", { id: this.call.id, sharing });
+    });
+    // A rejected start must not prevent the compensating stop from running.
+    this.shareAnnouncements = sent.catch(() => {});
+    return sharing ? sent : this.shareAnnouncements;
+  }
   async share(quality: string, fps: number) {
     if (this.capture) {
       await this.stopShare();
@@ -890,7 +902,7 @@ export class CallMedia {
         const sender = this.transceivers[2].sender;
         await sender.replaceTrack(video);
         if (!current()) return;
-        await this.transceivers[3].sender.replaceTrack(stream.getAudioTracks()[0] ?? null);
+        await this.transceivers[3].sender.replaceTrack(stream.getAudioTracks().find(t => t.readyState === "live") ?? null);
         if (!current()) return;
         const params = sender.getParameters();
         if (params.encodings.length) {
@@ -914,7 +926,7 @@ export class CallMedia {
       if (revision !== this.transportRevision || stream.getVideoTracks()[0]?.readyState !== "live")
         throw new Error("Screen sharing was interrupted. Try sharing again.");
       if (previous) return;
-      await this.request("call_media", { id: this.call.id, sharing: true });
+      await this.announceSharing(true);
       if (this.stopped || this.capture !== stream) return;
       this.sharePublished = true;
       this.emit();
@@ -928,8 +940,13 @@ export class CallMedia {
     const room = this.room, capture = this.capture;
     if (this.stopped || !room || !capture) return;
     const sdk = await this.loadLiveKit();
-    for (const track of capture.getTracks()) {
-      if (this.stopped || this.room !== room || this.capture !== capture || track.readyState === "ended") return;
+    if (this.stopped || this.room !== room || this.capture !== capture) return;
+    // getTracks() has no guaranteed order. Video is required, sound is optional.
+    const video = capture.getVideoTracks()[0];
+    if (!video || video.readyState !== "live") throw new Error("No screen video is available.");
+    for (const track of [video, ...capture.getAudioTracks()]) {
+      if (this.stopped || this.room !== room || this.capture !== capture) return;
+      if (track.kind === "audio" && track.readyState === "ended") continue;
       await room.localParticipant.publishTrack(track, {
         source:
           track.kind === "video"
@@ -943,6 +960,7 @@ export class CallMedia {
         await room.localParticipant.unpublishTrack(track).catch(() => {});
         return;
       }
+      if (video.readyState !== "live") throw new Error("Screen sharing was interrupted. Try sharing again.");
     }
   }
   async stopShare() {
@@ -956,6 +974,7 @@ export class CallMedia {
     stream.getTracks().forEach((track) => track.stop());
     this.emit();
     await Promise.allSettled([
+      this.announceSharing(false),
       ...(this.pc
         ? this.transceivers.slice(2).map((item) => item.sender.replaceTrack(null))
         : []),
@@ -965,9 +984,6 @@ export class CallMedia {
           )
         : []),
     ]);
-    await this.request("call_media", { id: this.call.id, sharing: false }).catch(
-      () => {},
-    );
     this.shareStopping = false;
     this.emit();
   }

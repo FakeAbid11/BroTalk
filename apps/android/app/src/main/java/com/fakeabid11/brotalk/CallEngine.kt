@@ -39,10 +39,6 @@ import org.json.JSONObject
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-// Each consent result gets a new instance, even when the settings are identical.
-// A delayed projection callback can only stop its own capture.
-internal class ScreenShare(val width: Int, val fps: Int, val deviceAudio: Boolean)
-
 internal class CallEngine(private val context: Context, val id: String, private val caller: Boolean, private val videoCall: Boolean, private val session: CallSession, private val terminal: (String) -> Unit) : OwnedCallMedia {
     override val engine: CallEngine get() = this
     companion object { var current: CallEngine? = null }
@@ -80,7 +76,6 @@ internal class CallEngine(private val context: Context, val id: String, private 
     private var startupJob: Job? = null
     private var fallbackJob: Job? = null
     private val cameraChanges = Mutex()
-    private val shareChanges = Mutex()
     var status by mutableStateOf("Connecting directly…"); private set
     var quality by mutableStateOf<CallQuality?>(null); private set
     private var qualityJob: Job? = null
@@ -145,7 +140,11 @@ internal class CallEngine(private val context: Context, val id: String, private 
         onUnsafe = { endForUnsafeMicrophone() },
     )
     var camera by mutableStateOf(videoCall); private set
-    var activeShare by mutableStateOf<ScreenShare?>(null); private set
+    val screenShare = ScreenShareController(::releaseCapture) { enabled ->
+        if (!enabled) CallService.promoteCapture(session, false)
+        request("call_media", obj("id" to id, "sharing" to enabled))
+    }
+    val activeShare: ScreenShare? get() = screenShare.active
     val sharing: Boolean get() = activeShare != null
     var remoteSharing by mutableStateOf(false); private set
     var sharingAudio by mutableStateOf(false); private set
@@ -291,10 +290,10 @@ internal class CallEngine(private val context: Context, val id: String, private 
         microphone.replace(null)
         if(stopped)return
         val wasSharing = sharing
+        screenShare.reset(reconnecting = true)
         runCatching { releaseDirect() }
         transport = "livekit"
         renderVersion++
-        if (wasSharing) error = "Screen sharing stopped while switching connections. Start sharing again."
         try {
             boundedRetry(3, 30_000, longArrayOf(1_000, 3_000), retryable = { it !is SecurityException && session.isCurrent() && !stopped }) { attempt ->
                 if (stopped || !session.isCurrent()) throw CancellationException("Call ended")
@@ -460,31 +459,21 @@ internal class CallEngine(private val context: Context, val id: String, private 
     }
     @Suppress("DEPRECATION") private fun applyAudioRoute(){if(stopped)return;manager.mode=AudioManager.MODE_IN_COMMUNICATION;manager.isSpeakerphoneOn=speaker}
     fun toggleSpeaker(){if(stopped)return;speaker=!speaker;applyAudioRoute()}
-    suspend fun share(data: Intent, next: ScreenShare, replacing: ScreenShare?): Unit = shareChanges.withLock {
-        if (stopped || !session.isCurrent() || activeShare !== replacing) return@withLock
-        check(ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            "Microphone permission is required for screen sharing during a call"
-        }
-        val r = room
-        check(!switching && (r != null || (pc != null && transceivers.size == 4))) {
-            "Wait for the call to connect before sharing your screen."
-        }
-        // Android allows a single projection. Keep sharing through the picker, then
-        // replace just the screen publication without toggling the peer's stage.
-        if (replacing != null) releaseCapture()
-        if (stopped || switching || room !== r) return@withLock
-        try {
-            startCapture(data, next, r)
-            if (stopped || switching || room !== r) return@withLock
-            activeShare = next
-            if (replacing == null) request("call_media", obj("id" to id, "sharing" to true))
-        } catch (failure: Exception) {
-            if (!stopped && !switching && room === r) {
-                runCatching { releaseCapture() }
-                finishShare()
+    fun share(selection: String, data: Intent) {
+        scope.launch {
+            screenShare.start(selection, checkReady = {
+                when {
+                    stopped || !session.isCurrent() -> "The call ended."
+                    switching || (room == null && (pc == null || transceivers.size != 4)) ->
+                        "Wait for the call to connect before sharing your screen."
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED ->
+                        "Microphone permission is required for screen sharing during a call."
+                    else -> null
+                }
+            }) { next ->
+                check(!stopped && !switching && session.isCurrent()) { "Call connection changed" }
+                startCapture(data, next, room)
             }
-            if (failure is CancellationException) throw failure
-            throw IllegalStateException("Couldn’t start screen sharing. Choose a screen again.", failure)
         }
     }
 
@@ -495,7 +484,7 @@ internal class CallEngine(private val context: Context, val id: String, private 
         val deviceAudio = next.deviceAudio
         if(r!=null) {
             r.screenShareTrackCaptureDefaults=LocalVideoTrackOptions(isScreencast=true,captureParams=VideoCaptureParameter(dimensions.first,dimensions.second,fps))
-            check(r.localParticipant.setScreenShareEnabled(true,ScreenCaptureParams(data,11,callNotification(context),onStop={launch{stopShare(next)}}))) {"Screen sharing could not start"}
+            check(r.localParticipant.setScreenShareEnabled(true,ScreenCaptureParams(data,11,callNotification(context),onStop={stopShare(next)}))) {"Screen sharing could not start"}
             if(stopped || room!==r)return
             if (deviceAudio && Build.VERSION.SDK_INT >= 29) {
                 check(ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
@@ -509,7 +498,7 @@ internal class CallEngine(private val context: Context, val id: String, private 
         }
         CallService.promoteCapture(session, true)
         check(!stopped && !switching && pc!=null && transceivers.size==4) {"Call connection changed. Start screen sharing again."}
-        screenCapturer=ScreenCapturerAndroid(data,object: MediaProjection.Callback(){override fun onStop(){launch { stopShare(next) }}})
+        screenCapturer=ScreenCapturerAndroid(data,object: MediaProjection.Callback(){override fun onStop(){stopShare(next)}})
         screenHelper=SurfaceTextureHelper.create("BroTalkScreen",egl!!.eglBaseContext)
         screenSource=factory!!.createVideoSource(true)
         screenCapturer!!.initialize(screenHelper,context,screenSource!!.capturerObserver)
@@ -525,32 +514,26 @@ internal class CallEngine(private val context: Context, val id: String, private 
         check(transceivers[2].sender.setTrack(screenTrack,false)) { "Could not attach the shared screen" }
     }
 
-    suspend fun stopShare(expected: ScreenShare) = shareChanges.withLock {
-        if (stopped || activeShare !== expected) return@withLock
-        releaseCapture()
-        finishShare()
+    fun stopShare(expected: ScreenShare) {
+        scope.launch { screenShare.stop(expected) }
     }
 
     private suspend fun releaseCapture() {
         stopScreenAudio()
         room?.localParticipant?.let { participant ->
             // A revoked projection may already have been unpublished by the SDK.
-            check(participant.setScreenShareEnabled(false) ||
-                participant.getTrackPublication(Track.Source.SCREEN_SHARE) == null) {
+            participant.setScreenShareEnabled(false)
+            check(participant.getTrackPublication(Track.Source.SCREEN_SHARE) == null) {
                 "Couldn’t stop screen sharing. Try again."
             }
+            return
         }
-        if(stopped)return
-        transceivers.getOrNull(2)?.sender?.setTrack(null,false)
-        val capturer=screenCapturer;screenCapturer=null;runCatching { capturer?.stopCapture() };capturer?.dispose()
+        // Keep the capturer reachable if stop fails so that Stop can retry.
+        screenCapturer?.stopCapture()
+        screenCapturer?.dispose()
+        screenCapturer=null
+        check(transceivers.getOrNull(2)?.sender?.setTrack(null,false) != false) { "Could not detach the shared screen" }
         screenTrack?.dispose();screenTrack=null;screenSource?.dispose();screenSource=null;screenHelper?.dispose();screenHelper=null
-    }
-
-    private suspend fun finishShare() {
-        if (stopped) return
-        activeShare = null
-        CallService.promoteCapture(session, false)
-        runCatching { request("call_media", obj("id" to id, "sharing" to false)) }
     }
     val canRenderVideo: Boolean
         get() = !stopped && (if (transport == "livekit") room != null else egl != null)
@@ -593,11 +576,10 @@ internal class CallEngine(private val context: Context, val id: String, private 
         runCatching { cameraSource?.dispose() };cameraSource=null;runCatching { screenSource?.dispose() };screenSource=null
         runCatching { cameraHelper?.dispose() };cameraHelper=null;runCatching { screenHelper?.dispose() };screenHelper=null
         runCatching { factory?.dispose() };factory=null;runCatching { adm?.release() };adm=null
-        activeShare=null
     }
     override fun stop(){
         if(stopped)return
-        stopped=true;microphone.close();microphoneOpen=false;noiseProcessor.close();scope.cancel()
+        stopped=true;screenShare.reset();microphone.close();microphoneOpen=false;noiseProcessor.close();scope.cancel()
         runCatching { adm?.setMicrophoneMute(true) };runCatching { room?.setMicrophoneMute(true) }
         runCatching { room?.disconnect() }
         runCatching { releaseDirect() }
