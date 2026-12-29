@@ -1,3 +1,9 @@
+BroTalk v0.1.17 keeps calls and alerts available in the background on Windows and Android (version code 19).
+
+- On Windows, close the window to keep BroTalk in the system tray while signed in. Calls, cameras and screen sharing stay active. Click the tray icon or relaunch BroTalk to return. Right-click the icon to quit. You can turn this off in **Settings → Background activity**.
+- Windows pauses conversation downloads while hidden and catches up on return. Incoming call and message alerts stay available.
+- On Android, switch apps during a call and use the ongoing notification to return, mute or end the call. Allow notifications to receive incoming call and message alerts.
+
 BroTalk v0.1.16 fixes screen sharing on Windows and Android (version code 18).
 
 - On Windows, stopping a share immediately releases the screen and audio. BroTalk sends the start and stop messages in order, even on a slow connection. A relay call can still share video if its optional audio track has already ended.

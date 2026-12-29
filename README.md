@@ -16,6 +16,12 @@ The Windows installer has no purchased publisher certificate. Android releases a
 
 Starting with v0.1.11, signed-in apps check for newer stable versions at startup and every six hours. BroTalk downloads the update, verifies it and asks when to install. Use **Settings** to retry or install a deferred update. Calls take priority. Android can ask you to allow BroTalk as an installation source.
 
+## Stay connected in the background
+
+**Windows** — When signed in, close the window to keep calls, screen sharing and message alerts running. Click the BroTalk icon in the system tray or launch BroTalk again to return. Right-click the icon and choose **Quit BroTalk** to end your call and exit. To make the close button exit, turn off **Settings → Background activity → Keep running when I close the window**. Enable desktop notifications for alerts.
+
+**Android** — Allow notifications and use Home or switch apps during a call. The ongoing notification lets you return or end the call. BroTalk uses Firebase for incoming alerts when idle. Android can delay alerts on restricted devices. After a force stop, reopen BroTalk to receive alerts again.
+
 ## Get started
 
 Choose **Settings → Appearance** to switch between Dark and Onyx. Dark is the default. The change applies immediately and stays on that device, including after you log out.

@@ -249,9 +249,13 @@ async function openFixture(viewport, mode = "friends", initialTheme) {
       // The native bridge stays inside this isolated browser fixture.
       window.isTauri = true;
       window.__TAURI_INTERNALS__ = {
-        async invoke(command) {
+        async invoke(command, args) {
           if (command === "load_session") return JSON.stringify(session);
           if (command === "plugin:app|version") return "0.1.0";
+          if (command === "set_background_mode") {
+            window.__background = args;
+            return !window.__noTray;
+          }
           throw new Error("Unexpected fixture command");
         },
       };
@@ -673,6 +677,14 @@ try {
       assert.equal(await page.getByRole("radio", { name: "Dark", exact: true }).isChecked(), true);
       await checkInputContrast(page);
       await capture(page, `updates-${suffix}`);
+      const background = page.getByRole("switch", { name: "Keep running when I close the window" });
+      await page.waitForFunction(() => window.__background?.signedIn && window.__background.enabled);
+      assert.equal(await background.isChecked(), true);
+      await background.scrollIntoViewIfNeeded();
+      await capture(page, `background-${suffix}`);
+      await background.click();
+      await page.waitForFunction(() => window.__background?.enabled === false);
+      assert.equal(await background.isChecked(), false);
       await switchTheme(page, "Onyx");
       await checkInputContrast(page);
       await inViewport(page.getByRole("button", { name: "Check for updates", exact: true }), "Update action");
@@ -686,6 +698,15 @@ try {
       await capture(page, `onyx-friends-${suffix}`);
       await settings.click();
       assert.equal(await page.getByRole("radio", { name: "Onyx", exact: true }).isChecked(), true);
+      await page.waitForFunction(() => window.__background?.signedIn && !window.__background.enabled);
+      assert.equal(await background.isChecked(), false, "Background setting survives restart");
+      await background.click();
+      await page.waitForFunction(() => window.__background?.enabled === true);
+      await background.scrollIntoViewIfNeeded();
+      await capture(page, `onyx-background-${suffix}`);
+      await page.evaluate(() => { window.__noTray = true; });
+      await background.click();
+      await page.getByText("System tray unavailable.", { exact: false }).waitFor();
       await switchTheme(page, "Dark");
       await context.close();
     }

@@ -1,5 +1,13 @@
 # Verification record
 
+## v0.1.17
+
+Windows Rust tests cover closing with and without a tray, opting out, signing out and quitting. Browser fixtures check the background switch in both themes, preference restoration and the missing-tray fallback. The sync tests cover polling intervals and unread alerts after reconnecting or changing accounts.
+
+On Windows, close a signed-in window during a call, confirm the peer still receives audio, and restore via both the tray and the Start menu. Check that only one call is open. Verify incoming alerts with the window hidden for at least ten minutes and unread messages on return. Try **Quit BroTalk** during a call, closing when signed out, closing with the setting off and installing a staged update.
+
+On Android, switch apps, lock the screen and dismiss the task during a call. Check ongoing notification actions, including after changing accounts. Test incoming calls and messages on a phone with Google Play services, with notifications enabled and disabled. Reopen after a force stop and verify delivery resumes.
+
 ## v0.1.16
 
 Windows media tests delay a start announcement and stop the share before it returns. Check that capture ends immediately and the last message received by the server reports sharing off. The relay test puts an ended audio track ahead of live video. Browser previews simulate failed changes that either preserve the old source or stop sharing.
