@@ -680,7 +680,7 @@ try {
       const background = page.getByRole("switch", { name: "Keep running when I close the window" });
       await page.waitForFunction(() => window.__background?.signedIn && window.__background.enabled);
       assert.equal(await background.isChecked(), true);
-      await background.scrollIntoViewIfNeeded();
+      await page.locator("#tray-help").scrollIntoViewIfNeeded();
       await capture(page, `background-${suffix}`);
       await background.click();
       await page.waitForFunction(() => window.__background?.enabled === false);
@@ -702,7 +702,7 @@ try {
       assert.equal(await background.isChecked(), false, "Background setting survives restart");
       await background.click();
       await page.waitForFunction(() => window.__background?.enabled === true);
-      await background.scrollIntoViewIfNeeded();
+      await page.locator("#tray-help").scrollIntoViewIfNeeded();
       await capture(page, `onyx-background-${suffix}`);
       await page.evaluate(() => { window.__noTray = true; });
       await background.click();
