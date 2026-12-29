@@ -354,13 +354,15 @@ async function openFixture(viewport, mode = "friends", initialTheme) {
       const choice = window.__fixtureDisplayChoice;
       window.__fixtureDisplayChoice = undefined;
       if (choice === "cancel") throw new DOMException("Picker cancelled", "NotAllowedError");
-      if (!["monitor", "window"].includes(choice)) throw new Error("Unexpected display request");
+      if (choice === "unavailable") throw new DOMException("Window is unavailable", "NotReadableError");
+      if (!["monitor", "window", "sender-failure"].includes(choice)) throw new Error("Unexpected display request");
       const canvas = document.createElement("canvas");
       canvas.width = 320; canvas.height = 180;
       const draw = canvas.getContext("2d");
       draw.fillStyle = choice === "monitor" ? "#343740" : "#536b80";
       draw.fillRect(0, 0, canvas.width, canvas.height);
       const stream = canvas.captureStream(1);
+      if (choice === "sender-failure") window.__fixtureRejectedDisplay = stream.getVideoTracks()[0];
       if (choice === "monitor") stream.addTrack(audioContext.createMediaStreamDestination().stream.getAudioTracks()[0]);
       window.__fixtureDisplays.push(stream);
       return tracked(stream);
@@ -374,7 +376,10 @@ async function openFixture(viewport, mode = "friends", initialTheme) {
       addTransceiver(trackOrKind) {
         const sender = {
           track: typeof trackOrKind === "string" ? null : trackOrKind,
-          async replaceTrack(track) { this.track = track; },
+          async replaceTrack(track) {
+            if (track && track === window.__fixtureRejectedDisplay) throw new Error("Failed to attach video");
+            this.track = track;
+          },
           getParameters() { return { encodings: [{}] }; },
           async setParameters() {},
           setStreams() {},
@@ -498,15 +503,44 @@ async function checkScreenChange(page, name) {
   await inViewport(page.getByRole("button", { name: "End call", exact: true }), "End call during screen sharing");
   assert.deepEqual(await outgoing(), { video: 0, audio: 0, live: [2] }, "Monitor shares both video and audio");
   await capture(page, name);
+  const alert = page.locator(".game-overlay").getByRole("alert");
+  const overlay = await page.locator(".game-overlay").isVisible();
+  if (overlay) {
+    await choose(change, "unavailable");
+    await inViewport(alert, "Failed screen change with the previous screen live");
+    assert.equal(await alert.innerText(), "Change failed. Still sharing the previous screen.");
+    assert.deepEqual(await outgoing(), { video: 0, audio: 0, live: [2] });
+    await inViewport(stop, "Stop remains accessible after a picker error");
+    await capture(page, "game-overlay-change-failed");
+  }
   await choose(change, "window");
+  assert.equal(await alert.isVisible(), false, "Retry clears the failed screen change");
   const windowOnly = { video: 1, audio: -1, live: [0, 1] };
   assert.deepEqual(await outgoing(), windowOnly, "Switching to a window releases the monitor and its audio");
   await choose(change, "cancel");
+  assert.equal(await alert.isVisible(), false, "Cancelling the picker is quiet");
   assert.deepEqual(await outgoing(), windowOnly, "Cancelling keeps the window share live");
   await stop.click();
   await share.waitFor();
   assert.deepEqual(await outgoing(), { video: -1, audio: -1, live: [0, 0] }, "Stop releases all display tracks");
   assert.equal(await change.isVisible(), false, "Change screen disappears when sharing ends");
+  if (overlay) {
+    await choose(share, "monitor");
+    await choose(change, "sender-failure");
+    await inViewport(alert, "Failed screen change after capture stopped");
+    assert.equal(await alert.innerText(), "Change failed. Screen sharing stopped.");
+    assert.deepEqual(await outgoing(), { video: -1, audio: -1, live: [0, 0, 0, 0] });
+    await inViewport(share, "Share screen remains accessible after a failed handoff");
+    await capture(page, "game-overlay-share-stopped");
+    await choose(share, "monitor");
+    await stop.waitFor();
+    assert.equal(await alert.isVisible(), false, "Starting a fresh share clears the failure");
+    await choose(change, "unavailable");
+    await alert.waitFor();
+    await stop.click();
+    await share.waitFor();
+    assert.equal(await alert.isVisible(), false, "Stopping clears the failed screen change");
+  }
 }
 async function nativeDialogFocus(page, title) {
   const dialog = page.getByRole("dialog", { name: title, exact: true });

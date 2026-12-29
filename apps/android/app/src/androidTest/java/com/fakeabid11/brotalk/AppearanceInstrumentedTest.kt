@@ -66,7 +66,7 @@ class AppearanceInstrumentedTest {
         }
         val change = compose.onNodeWithText("Change screen")
         val stop = compose.onNodeWithText("Stop sharing")
-        compose.onNodeWithText("Sharing screen and device audio · 1080p · 30 FPS").assertIsDisplayed()
+        compose.onNodeWithText("Sharing screen and device audio · Up to 1080p · 30 FPS").assertIsDisplayed()
         stop.assertIsDisplayed()
         change.assertIsDisplayed()
         captureDisplay("change-screen")

@@ -438,6 +438,19 @@ class ReliabilityInstrumentedTest {
             UiDevice.getInstance(InstrumentationRegistry.getInstrumentation()).pressBack()
             compose.waitUntil(5_000) { compose.onAllNodesWithText("Start sharing").fetchSemanticsNodes().isEmpty() }
             assertTrue(engine.muted)
+            // Recreate the Activity while waiting for consent, without opening a real projection.
+            lateinit var selection: String
+            onMain { selection = engine.screenShare.choose(720, 60, true)!! }
+            scenario!!.recreate()
+            assertSame(engine, CallRuntime.coordinator?.media?.engine)
+            compose.onNodeWithContentDescription("Share screen").assertIsNotEnabled()
+            onMain { engine.screenShare.cancel(selection) }
+            compose.onNodeWithContentDescription("Share screen").assertIsEnabled()
+            compose.onNodeWithContentDescription("Share screen").performClick()
+            compose.onNodeWithText("720p").performScrollTo().assertIsSelected()
+            compose.onNodeWithText("60 FPS").performScrollTo().assertIsSelected()
+            UiDevice.getInstance(InstrumentationRegistry.getInstrumentation()).pressBack()
+            compose.waitUntil(5_000) { compose.onAllNodesWithText("Start sharing").fetchSemanticsNodes().isEmpty() }
             val display = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
             scenario!!.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
             compose.waitUntil(8_000) { display.displayWidth > display.displayHeight }

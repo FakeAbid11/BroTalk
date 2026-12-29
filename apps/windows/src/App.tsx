@@ -623,6 +623,8 @@ function CallView({
   const request = useRef(bindSessionApi()).current;
   const owner = useRef(sessionRevision()).current;
   const overlay = useGameOverlay(call.status === "active", onError);
+  const shareAction = useRef(0);
+  const [shareFailure, setShareFailure] = useState<{ changing: boolean; detail: string }>();
   const acceptingRef = useRef(false);
   function end(action = "call_end", reason = "Call ended") {
     if (ended.current) return;
@@ -708,6 +710,22 @@ function CallView({
       document.querySelector<HTMLElement>("#call-options:popover-open")?.hidePopover();
       onError(e.message);
     });
+  function shareScreen(changing: boolean) {
+    const current = controller.current;
+    if (!current) return;
+    const action = ++shareAction.current;
+    setShareFailure(undefined);
+    const operation = changing ? current.changeScreen(quality, fps) : current.share(quality, fps);
+    void operation.catch((error) => {
+      if (ended.current || current !== controller.current || action !== shareAction.current) return;
+      setShareFailure({ changing, detail: error instanceof Error ? error.message : "" });
+    });
+  }
+  useEffect(() => {
+    if (!shareFailure) return;
+    const timeout = setTimeout(() => setShareFailure(undefined), 10000);
+    return () => clearTimeout(timeout);
+  }, [shareFailure]);
   useEffect(() => {
     if (!overlay.enabled) return;
     const shortcut = (event: KeyboardEvent) => {
@@ -723,7 +741,7 @@ function CallView({
         execute(() => controller.current!.enableCamera(!media?.camera));
       } else if (key === "s" && controller.current && (media?.sharing || media?.canShare)) {
         event.preventDefault();
-        execute(() => controller.current!.share(quality, fps));
+        shareScreen(false);
       }
     };
     window.addEventListener("keydown", shortcut);
@@ -768,6 +786,11 @@ function CallView({
       </div>
     );
   const suppression = media?.noiseSuppression;
+  // A failed picker keeps the previous screen live. A failed handoff can
+  // stop both captures. Read the latest media state after the operation.
+  const shareAlert = shareFailure?.changing
+    ? media?.sharing ? "Change failed. Still sharing the previous screen." : "Change failed. Screen sharing stopped."
+    : "Screen sharing failed. Try again.";
   const filterStatus = !suppression || suppression.status === "starting" ? "Starting…"
     : !suppression.enabled ? "Off" : suppression.status === "ai" ? "On" : "Basic";
   return (
@@ -909,13 +932,13 @@ function CallView({
           pressed={!!media?.sharing}
           disabled={!media?.sharing && !media?.canShare}
           title={media?.sharing ? "Stop sharing" : "Share screen"}
-          onClick={() => execute(() => controller.current!.share(quality, fps))}
+          onClick={() => shareScreen(false)}
         >
           {media?.sharing ? <ScreenShareOff /> : <MonitorUp />}
         </IconButton>
         {overlay.enabled && media?.sharing && (
           <IconButton title="Change screen" disabled={!media.canShare}
-            onClick={() => execute(() => controller.current!.changeScreen(quality, fps))}>
+            onClick={() => shareScreen(true)}>
             <ArrowRightLeft />
           </IconButton>
         )}
@@ -934,16 +957,25 @@ function CallView({
       </div>
       {suppression?.error && <p className="call-error" role="status">{suppression.error}</p>}
       {media?.microphone.error && <p className="call-error" role="alert">{media.microphone.error}</p>}
+      {shareFailure && !overlay.enabled && (
+        <p className="call-error" role="alert">{shareAlert} {shareFailure.detail}</p>
+      )}
       {media?.sharing && !overlay.enabled && (
         <div className="sharing-label">
           <span>Sharing your screen</span>
           <button type="button" className="secondary" disabled={!media.canShare}
-            onClick={() => execute(() => controller.current!.changeScreen(quality, fps))}>
+            onClick={() => shareScreen(true)}>
             <ArrowRightLeft aria-hidden="true" /> Change screen
           </button>
         </div>
       )}
-      {overlay.enabled && (
+      {overlay.enabled && shareFailure && (
+        <div className="overlay-hint" role="alert" title={shareFailure.detail}
+          onMouseDown={(event) => { if (event.button === 0) dragOverlay(); }}>
+          {shareAlert}
+        </div>
+      )}
+      {overlay.enabled && !shareFailure && (
         <div className="overlay-hint" role="status" aria-live="polite"
           onMouseDown={(event) => { if (event.button === 0) dragOverlay(); }}>
           {media?.microphone.error ? "Microphone error" : media?.sharing ? "Sharing screen" : media?.camera ? "Camera on" : "Call active"}
