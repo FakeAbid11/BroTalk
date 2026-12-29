@@ -1,6 +1,7 @@
 package com.fakeabid11.brotalk
 
 import android.Manifest
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
@@ -357,6 +358,36 @@ class ReliabilityInstrumentedTest {
         assertEquals(0,stops.get())
         onMain {CallRuntime.coordinator!!.end()}
         compose.waitUntil(5_000) {stops.get()==1}
+    }
+
+    @Test fun callServiceSurvivesTaskRemovalAndEndsFromTheOngoingNotification() {
+        launch(peer = true)
+        compose.onNodeWithContentDescription("Voice call").performClick()
+        compose.waitUntil(5_000) { remote != null }
+        val id = remote!!.text("id")
+        remote = call(id, "active")
+        compose.waitUntil(7_000) { starts.get() == 1 }
+        val owner = CallRuntime.coordinator!!
+        scenario!!.close()
+        scenario = null
+        assertSame(owner, CallRuntime.coordinator)
+        assertEquals(0, stops.get())
+        val manager = context.getSystemService(NotificationManager::class.java)
+        fun ongoing() = manager.activeNotifications.firstOrNull { it.id == 10 }?.notification
+        compose.waitUntil(5_000) { ongoing()?.actions?.any { it.title.toString() == "End call" } == true }
+        val notification = requireNotNull(ongoing())
+        assertNotNull(notification.contentIntent)
+        notification.actions.first { it.title.toString() == "End call" }.actionIntent.send()
+        compose.waitUntil(5_000) { stops.get() == 1 && id in ended && ongoing() == null }
+        assertEquals(1, starts.get())
+    }
+
+    @Test fun backgroundNotificationSettingsAreReachable() {
+        launch()
+        compose.onNodeWithContentDescription("Settings").performClick()
+        compose.onNodeWithTag("settings-content").performScrollToNode(hasText("Notification settings"))
+        compose.onNodeWithText("Notification settings").assertIsDisplayed().assertHasClickAction()
+        capture("background-settings")
     }
 
     @Test fun endingReleasesMediaWhileServerRequestIsHung() {

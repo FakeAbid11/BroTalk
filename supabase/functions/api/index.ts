@@ -349,6 +349,7 @@ Deno.serve(async (req) => {
           : "A friend is calling you.",
         {
           type: action === "send" ? "message" : "call",
+          recipient,
           peer: user.id,
           id: result.id,
         },

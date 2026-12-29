@@ -1,5 +1,6 @@
 import {
   Fragment,
+  useCallback,
   useEffect,
   useId,
   useLayoutEffect,
@@ -71,6 +72,8 @@ import { dragOverlay, useGameOverlay } from "./game-overlay";
 import { LinkPreview } from "./link-preview";
 import { Conversations } from "./conversations";
 import { useUpdates } from "./use-updates";
+import { useBackground } from "./background";
+import { gainedUnread, snapshotDelay } from "./background-sync";
 import { Appearance } from "./appearance";
 import { acceptOwnedCall, endCallRemotely, newerCall, reconcileCalls, OwnedCalls } from "./call-lifecycle";
 
@@ -987,6 +990,7 @@ function CallView({
   );
 }
 export default function App() {
+  const [quitting, setQuitting] = useState(false);
   const [ready, setReady] = useState(false),
     [signedIn, setSignedIn] = useState(false),
     [snapshot, setSnapshot] = useState<Snapshot | null>(null),
@@ -1030,6 +1034,15 @@ export default function App() {
       (pendingCall && !endedCalls.current.has(pendingCall.id) ? pendingCall : undefined);
   const replyingTo = replyId ? messages.find((m) => m.id === replyId) : undefined;
   const updates = useUpdates(signedIn && !!me, !!call);
+  const quit = useCallback(async () => {
+    // Unmount CallView immediately so capture stops even while offline.
+    setQuitting(true);
+    const actor = currentSession()?.user.id;
+    const id = actor && ownedCalls.current.current(actor);
+    if (actor && id) await cleanupCall(actor, id);
+  }, []);
+  const background = useBackground(signedIn,
+    !!call && (call.status === "active" || call.caller === me?.id), quit);
   function setModal(value: string) {
     dialogRevision.current++;
     lookupRevision.current++;
@@ -1090,7 +1103,8 @@ export default function App() {
     try {
       const data = await api<Snapshot>("snapshot", {}, { timeoutMs: 5000 });
       if (!isSessionCurrent(owner)) return;
-      const previousCalls = snapshotRef.current?.calls || [];
+      const previous = snapshotRef.current;
+      const previousCalls = previous?.calls || [];
       const previouslyLive = activeCall(previousCalls) || pendingCallRef.current;
       data.calls = reconcileCalls(previousCalls, data.calls);
       for (const item of data.calls) {
@@ -1108,6 +1122,7 @@ export default function App() {
       snapshotRef.current = data;
       setSnapshot(data);
       setConnection("Connected");
+      if (gainedUnread(previous, data)) void notify("New message", "A friend sent you a message.", owner);
       const c = activeCall(data.calls.filter((item) => ownedCalls.current.visible(data.me.id, item)));
       if (c) setCallEnded("");
       if (c?.callee === data.me.id && c.status === "ringing" && !lastCalls.current.has(c.id)) {
@@ -1147,11 +1162,12 @@ export default function App() {
       recoveredSession.current = owner;
       for (const interrupted of ownedCalls.current.recovery(actor)) endCall(interrupted.callId, "Previous call ended");
     }
-    let stopped = false, timer: ReturnType<typeof setTimeout> | undefined, scheduled: ReturnType<typeof setTimeout> | undefined;
+    let stopped = false, subscribed = false;
+    let timer: ReturnType<typeof setTimeout> | undefined, scheduled: ReturnType<typeof setTimeout> | undefined;
     const poll = async () => {
       await refresh();
       if (!stopped && isSessionCurrent(owner)) timer = setTimeout(() => void poll(),
-        snapshotRef.current?.calls.some((item) => item.status === "ringing") ? 2000 : 5000);
+        snapshotDelay(document.hidden, snapshotRef.current?.calls ?? [], subscribed));
     };
     void poll();
     void request("presence").catch(() => {});
@@ -1159,17 +1175,14 @@ export default function App() {
     const channel = supabase?.channel(`updates-${currentSession()?.user.id}`)
       .on("postgres_changes", { event: "*", schema: "public" }, (payload) => {
         if (!isSessionCurrent(owner)) return;
-        if (payload.table === "messages") {
-          const message = payload.new as Message;
-          if (payload.eventType === "INSERT" && message.recipient === currentSession()?.user.id &&
-            (message.sender !== selectedRef.current || !document.hasFocus() || document.visibilityState !== "visible" ||
-              document.querySelector(".game-overlay")))
-            void notify("New message", "A friend sent you a message.", owner);
-          catchUp.current();
-        }
+        if (payload.table === "messages") catchUp.current();
         clearTimeout(scheduled);
         scheduled = setTimeout(() => void refresh(), 200);
-      }).subscribe();
+      }).subscribe(status => {
+        if (stopped || !isSessionCurrent(owner)) return;
+        subscribed = status === "SUBSCRIBED";
+        if (subscribed) void refresh();
+      });
     const focus = () => { void refresh(); catchUp.current(); readVisible.current(); };
     window.addEventListener("focus", focus);
     window.addEventListener("online", focus);
@@ -1189,7 +1202,7 @@ export default function App() {
     let stopped = false, running = false, rerun = false, failures = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const pump = async () => {
-      if (stopped) return;
+      if (stopped || document.hidden) return;
       if (running) { rerun = true; return; }
       running = true;
       clearTimeout(timer);
@@ -1212,7 +1225,7 @@ export default function App() {
         }
       } finally {
         running = false;
-        if (!stopped && isSessionCurrent(owner)) {
+        if (!stopped && !document.hidden && isSessionCurrent(owner)) {
           if (rerun) { delay = 250; rerun = false; }
           timer = setTimeout(() => void pump(), delay);
         }
@@ -1480,6 +1493,7 @@ export default function App() {
       if (isSessionCurrent(account) && generation === dialogRevision.current) setOwnerUsers(users);
     }
   }
+  if (quitting) return <div className="loading">Closing BroTalk…</div>;
   if (!ready)
     return (
       <div className="loading">
@@ -2011,6 +2025,7 @@ export default function App() {
               </button>
             </div>
           </>}
+          {background}
           <h3>Notifications</h3>
           <p>
             Receive desktop alerts for messages and calls while BroTalk is running

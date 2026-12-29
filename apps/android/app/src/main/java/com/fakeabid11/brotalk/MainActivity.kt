@@ -48,7 +48,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
-import com.google.firebase.messaging.FirebaseMessaging
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collectLatest
 import org.json.JSONArray
@@ -276,8 +275,12 @@ private fun AuthScreen(onLogin: () -> Unit, onError: (String) -> Unit) {
         val revision=session.revision
         val actor=session.value?.optJSONObject("user")?.text("id").orEmpty()
         fun current()=Api.sessionRevision==revision&&Api.me==actor&&Api.session!=null
-        FirebaseMessaging.getInstance().token.addOnSuccessListener {token->if(current())run {Api.call("device",obj("token" to token))}}
         activity.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED){
+            launch {
+                // A failed registration retries on the next foreground transition.
+                runCatching { PushRegistration.register(CallSession(actor, revision)) }
+                syncSession()
+            }
             val sync=ForegroundSync(
                 scope=this,
                 snapshot={
@@ -336,6 +339,13 @@ private fun AuthScreen(onLogin: () -> Unit, onError: (String) -> Unit) {
     LaunchedEffect(account,peer){foregroundSync?.requestMessages()}
     val me=snapshot?.optJSONObject("me");val people=snapshot?.optJSONArray("people")?.objects()?:emptyList();val friends=snapshot?.optJSONArray("friends")?.objects()?:emptyList();val selected=people.find {it.text("id")==peer};val calls=snapshot?.optJSONArray("calls")?.objects()?:emptyList();val call=CallRuntime.coordinator?.takeIf {it.session.isCurrent()&&!it.closed}?.call ?: calls.firstOrNull {it.text("status")=="ringing" && it.text("id") !in CallRuntime.dismissed}
     var expandedCall by remember(call?.text("id")) { mutableStateOf(true) }
+    LaunchedEffect(activity.deepCall, call?.text("id")) {
+        // A minimized owned call can be restored even before the network refresh.
+        if (activity.deepCall != null && call?.text("id") == activity.deepCall) {
+            expandedCall = true
+            activity.deepCall = null
+        }
+    }
     LaunchedEffect(openedCall,call?.text("id")){if(openedCall!=null){if(call?.text("id")==openedCall)expandedCall=true;openedCall=null}}
     val callExpanded=call!=null&&expandedCall
     val updateControls = if (signedIn && !BuildConfig.DEBUG) key(authRevision) {
@@ -882,6 +892,7 @@ private fun AuthScreen(onLogin: () -> Unit, onError: (String) -> Unit) {
                             Text("Change password")
                         }
                     }
+                    item("background") { BackgroundSettings(activity) }
                     if (updateControls != null) item("updates") { UpdateSettings(updateControls) }
                     item("blocks-heading") {
                         HorizontalDivider(color=BroTalkColors.Border,modifier=Modifier.padding(top=16.dp))

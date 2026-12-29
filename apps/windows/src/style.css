@@ -1189,6 +1189,42 @@ main {
 .modal > p {
   font-size: 14px;
 }
+.tray-setting {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  width: 100%;
+  min-height: 44px;
+  text-align: left;
+  padding: 0;
+  color: var(--text);
+  background: transparent;
+}
+.tray-setting span {
+  flex: none;
+  width: 40px;
+  height: 22px;
+  padding: 3px;
+  border-radius: 12px;
+  background: var(--muted);
+}
+.tray-setting span::before {
+  content: "";
+  display: block;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--field);
+}
+.tray-setting[aria-checked="true"] span { background: var(--accent); }
+.tray-setting[aria-checked="true"] span::before { transform: translateX(18px); }
+.modal > #tray-help { color: var(--secondary); margin: 0; }
+@media (forced-colors: active) {
+  .tray-setting span { forced-color-adjust: none; background: ButtonText; }
+  .tray-setting[aria-checked="true"] span { background: Highlight; }
+  .tray-setting span::before { background: Canvas; }
+}
 .modal > h3 {
   margin: 20px 0 8px;
 }

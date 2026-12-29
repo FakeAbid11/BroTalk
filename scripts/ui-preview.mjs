@@ -249,9 +249,13 @@ async function openFixture(viewport, mode = "friends", initialTheme) {
       // The native bridge stays inside this isolated browser fixture.
       window.isTauri = true;
       window.__TAURI_INTERNALS__ = {
-        async invoke(command) {
+        async invoke(command, args) {
           if (command === "load_session") return JSON.stringify(session);
           if (command === "plugin:app|version") return "0.1.0";
+          if (command === "set_background_mode") {
+            window.__background = args;
+            return !window.__noTray;
+          }
           throw new Error("Unexpected fixture command");
         },
       };
@@ -673,6 +677,14 @@ try {
       assert.equal(await page.getByRole("radio", { name: "Dark", exact: true }).isChecked(), true);
       await checkInputContrast(page);
       await capture(page, `updates-${suffix}`);
+      const background = page.getByRole("switch", { name: "Keep running when I close the window" });
+      await page.waitForFunction(() => window.__background?.signedIn && window.__background.enabled);
+      assert.equal(await background.isChecked(), true);
+      await page.locator("#tray-help").scrollIntoViewIfNeeded();
+      await capture(page, `background-${suffix}`);
+      await background.click();
+      await page.waitForFunction(() => window.__background?.enabled === false);
+      assert.equal(await background.isChecked(), false);
       await switchTheme(page, "Onyx");
       await checkInputContrast(page);
       await inViewport(page.getByRole("button", { name: "Check for updates", exact: true }), "Update action");
@@ -686,6 +698,15 @@ try {
       await capture(page, `onyx-friends-${suffix}`);
       await settings.click();
       assert.equal(await page.getByRole("radio", { name: "Onyx", exact: true }).isChecked(), true);
+      await page.waitForFunction(() => window.__background?.signedIn && !window.__background.enabled);
+      assert.equal(await background.isChecked(), false, "Background setting survives restart");
+      await background.click();
+      await page.waitForFunction(() => window.__background?.enabled === true);
+      await page.locator("#tray-help").scrollIntoViewIfNeeded();
+      await capture(page, `onyx-background-${suffix}`);
+      await page.evaluate(() => { window.__noTray = true; });
+      await background.click();
+      await page.getByText("System tray unavailable.", { exact: false }).waitFor();
       await switchTheme(page, "Dark");
       await context.close();
     }
@@ -1296,7 +1317,12 @@ try {
       const accepted = { ...call, caller: friend, callee: me, status: "active", updated_at: new Date().toISOString() };
       acceptance.release(accepted);
       await acceptance.completed;
-      await eventually(() => fixture.requests.some((item) => item.action === "call_end" && item.body.id === call.id), "A late successful accept is ended after local cancellation");
+      await eventually(() => fixture.replies.some((item) => item.action === "call_end" && item.body.id === call.id && item.status === 200), "A late successful accept is ended after local cancellation");
+      // The browser still has to process the response after the fixture sends it.
+      await page.waitForFunction(({ actor, id }) => {
+        const saved = JSON.parse(localStorage.getItem("brotalk.call-cleanup") || "[]");
+        return !saved.some(marker => marker.actor === actor && marker.callId === id);
+      }, { actor: me, id: call.id }, { timeout: 5000 });
       assert.equal((await cleanupMarkers(page)).some((marker) => marker.actor === me && marker.callId === call.id), false, "Successful late cleanup clears its exact marker");
       assert.equal(await page.evaluate(() => window.__fixtureTracks.length), 0, "Cancelled late acceptance does not reopen media");
       await capture(page, `incoming-accept-cancelled-late-success-${suffix}`);

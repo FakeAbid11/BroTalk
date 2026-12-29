@@ -2,7 +2,6 @@ package com.fakeabid11.brotalk
 
 import android.Manifest
 import android.app.Application
-import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -12,6 +11,8 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
+import androidx.compose.runtime.snapshotFlow
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -19,8 +20,11 @@ import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -38,17 +42,6 @@ class BroTalkApplication : Application() {
         CallAlerts.init(this)
     }
 }
-fun callNotification(context: android.content.Context): Notification {
-    val owner = CallRuntime.coordinator
-    val open = PendingIntent.getActivity(context, 0, Intent(context, MainActivity::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-    val endIntent = Intent(context, CallService::class.java).setAction("END")
-        .putExtra("actor", owner?.session?.actor).putExtra("revision", owner?.session?.revision ?: -1L)
-        .putExtra("call_id", owner?.ownedId.orEmpty())
-        .setData(android.net.Uri.parse("brotalk://end/${owner?.session?.revision}/${owner?.ownedId.orEmpty()}"))
-    val end = PendingIntent.getService(context, owner?.ownedId.hashCode(), endIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-    return NotificationCompat.Builder(context, "ongoing").setSmallIcon(R.drawable.ic_brotalk).setContentTitle("BroTalk call")
-        .setContentText("Tap to return to your call").setContentIntent(open).setOngoing(true).addAction(0,"End call",end).build()
-}
 class CallService : Service() {
     companion object {
         private var active: CallService? = null
@@ -63,6 +56,42 @@ class CallService : Service() {
     private var projecting = false
     private var cameraType = false
     private var owned: CallCoordinator? = null
+    private var background: Job? = null
+    private var callLock: PowerManager.WakeLock? = null
+
+    private fun keepCallRunning(owner: CallCoordinator) {
+        // Keep WebRTC and signaling alive with the screen off, even while muted.
+        // Each lease expires independently if the service stops making progress.
+        val lock = getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "BroTalk:call")
+            .apply { setReferenceCounted(false) }
+        callLock = lock
+        background = scope.launch {
+            launch {
+                while (isActive && !owner.closed) {
+                    lock.acquire(10 * 60_000L)
+                    delay(9 * 60_000L)
+                }
+            }
+            // Only refresh when the caller-visible notification state changes.
+            snapshotFlow { owner.notificationState() }.collect { state ->
+                if (!owner.closed && owner.session.isCurrent() &&
+                    (Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(
+                        this@CallService, Manifest.permission.POST_NOTIFICATIONS,
+                    ) == PackageManager.PERMISSION_GRANTED)
+                ) {
+                    getSystemService(NotificationManager::class.java)
+                        .notify(10, callNotification(this@CallService, state))
+                }
+            }
+        }
+    }
+    private fun releaseBackground() {
+        background?.cancel()
+        background = null
+        callLock?.let { if (it.isHeld) it.release() }
+        callLock = null
+    }
     override fun onCreate() { super.onCreate(); active = this }
     private fun promote(projection: Boolean? = null) {
         if(ContextCompat.checkSelfPermission(this,Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED) throw SecurityException("Microphone permission is required for calls")
@@ -76,9 +105,18 @@ class CallService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent == null) { stopSelf(); return START_NOT_STICKY }
         val session = CallSession(intent.getStringExtra("actor").orEmpty(), intent.getLongExtra("revision", -1))
-        if (intent.action == "END") {
+        if (intent.action in listOf("END", "MUTE", "UNMUTE")) {
             val id = intent.getStringExtra("call_id").orEmpty()
-            if (session.isCurrent() && owned?.session == session && owned?.ownedId == id) owned?.end(id)
+            val owner = owned
+            if (id.isNotEmpty() && session.isCurrent() && owner != null && !owner.closed &&
+                owner.session == session && owner.ownedId == id) {
+                if (intent.action == "END") owner.end(id)
+                else owner.media?.engine?.let { engine ->
+                    if (engine.id == id && engine.microphoneState.notificationAction() == intent.action) {
+                        engine.toggleMute()
+                    }
+                }
+            }
             if (owned == null) stopSelf()
             return START_NOT_STICKY
         }
@@ -109,21 +147,17 @@ class CallService : Service() {
                         if(id!=null){CallRuntime.marker(this,session,id);markerId=id}
                         else markerId?.let {CallRuntime.clearMarker(this,session,it)}
                     },
-                    finished = { stopForeground(STOP_FOREGROUND_REMOVE); stopSelf() },
+                    finished = { releaseBackground(); stopForeground(STOP_FOREGROUND_REMOVE); stopSelf() },
                     reportError = { CallRuntime.error = it },
                 )
                 owned = owner
                 CallRuntime.coordinator = owner
                 owner.begin(intent.action!!, body)
-                scope.launch {
-                    while (!owner.closed) {
-                        getSystemService(NotificationManager::class.java).notify(10, callNotification(this@CallService))
-                        kotlinx.coroutines.delay(500)
-                    }
-                }
+                if (!owner.closed) keepCallRunning(owner)
             }
         } catch (error: Exception) {
             CallRuntime.error = error.message ?: "Could not start the call service"
+            releaseBackground()
             owned?.end()
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
@@ -131,6 +165,7 @@ class CallService : Service() {
         return START_NOT_STICKY
     }
     override fun onDestroy() {
+        releaseBackground()
         owned?.end()
         if (active === this) active = null
         if (CallRuntime.coordinator === owned) CallRuntime.coordinator = null
@@ -140,15 +175,22 @@ class CallService : Service() {
     }
 }
 class PushService : FirebaseMessagingService() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    override fun onNewToken(token: String) { if (Api.session != null) scope.launch { runCatching { Api.call("device", obj("token" to token)) } } }
+    override fun onNewToken(token: String) {
+        // Firebase may destroy the service as soon as this worker callback returns.
+        val session = CallSession.capture()
+        if (!session.isCurrent()) return
+        runBlocking {
+            runCatching { withTimeoutOrNull(8_000) { PushRegistration.register(session, token) } }
+        }
+    }
     override fun onMessageReceived(message: RemoteMessage) {
         val session = Api.sessionSnapshot()
         val credentials = session.value ?: return
         val data = message.data
+        val actor = credentials.optJSONObject("user")?.text("id") ?: return
+        if (data["recipient"]?.let { it != actor } == true) return
         val isCall = data["type"] == "call"
         if(isCall) CallAlerts.hint()
-        val actor = credentials.optJSONObject("user")?.text("id") ?: return
         val sessionRevision = session.revision
         runBlocking {withTimeoutOrNull(8000) {
             runCatching {
@@ -173,5 +215,4 @@ class PushService : FirebaseMessagingService() {
             }
         }}
     }
-    override fun onDestroy() { scope.cancel(); super.onDestroy() }
 }

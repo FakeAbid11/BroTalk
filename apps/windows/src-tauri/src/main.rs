@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod updates;
+mod background;
 use tauri::Manager;
 
 #[cfg(windows)]
@@ -35,7 +36,18 @@ fn load_session(app: tauri::AppHandle) -> Result<Option<String>,String> {
     Ok(Some(String::from_utf8(protect(&encrypted,true)?).map_err(|e|e.to_string())?))
 }
 fn main() {
-    tauri::Builder::default().plugin(tauri_plugin_notification::init()).plugin(tauri_plugin_opener::init())
-      .invoke_handler(tauri::generate_handler![save_session,load_session,updates::stage_update,updates::install_update])
+    tauri::Builder::default()
+      .plugin(tauri_plugin_single_instance::init(|app, _, _| background::open(app)))
+      .plugin(tauri_plugin_notification::init()).plugin(tauri_plugin_opener::init())
+      .manage(background::Background::default())
+      .setup(|app| {
+          if let Err(error) = background::install(app) {
+              eprintln!("BroTalk tray unavailable: {error}");
+          }
+          Ok(())
+      })
+      .on_window_event(background::on_window_event)
+      .invoke_handler(tauri::generate_handler![save_session,load_session,updates::stage_update,updates::install_update,
+          background::set_background_mode, background::finish_quit])
       .run(tauri::generate_context!()).expect("Could not start BroTalk");
 }
