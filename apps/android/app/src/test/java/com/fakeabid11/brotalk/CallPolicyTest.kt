@@ -22,6 +22,12 @@ class CallPolicyTest {
     }
 
     private val now=Instant.parse("2026-12-08T06:00:00Z").toEpochMilli()
+    @Test fun outgoingRingingHasABoundedOfflineLifetime() {
+        assertEquals(5000L, CallPolicy.ringingRemaining("2026-12-08T05:59:20Z", now))
+        assertEquals(0L, CallPolicy.ringingRemaining("2026-12-08T05:59:00Z", now))
+        assertEquals(45000L, CallPolicy.ringingRemaining("2026-12-08T06:01:00Z", now))
+        assertEquals(45000L, CallPolicy.ringingRemaining("invalid", now))
+    }
     @Test fun delayedNotificationsCannotRingAnExpiredCall() {
         assertTrue(CallPolicy.canRing("ringing","2026-12-08T05:59:20Z",now))
         assertFalse(CallPolicy.canRing("ringing","2026-12-08T05:59:00Z",now))

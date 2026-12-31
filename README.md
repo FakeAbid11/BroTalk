@@ -18,9 +18,9 @@ Starting with v0.1.11, signed-in apps check for newer stable versions at startup
 
 ## Stay connected in the background
 
-**Windows** — When signed in, close the window to keep calls, screen sharing and message alerts running. Click the BroTalk icon in the system tray or launch BroTalk again to return. Right-click the icon and choose **Quit BroTalk** to end your call and exit. To make the close button exit, turn off **Settings → Background activity → Keep running when I close the window**. Enable desktop notifications for alerts.
+**Windows** — When signed in with background activity enabled and a working system tray, close the window to keep calls, screen sharing and message alerts running. If the tray is unavailable, minimize the window instead. Click the BroTalk icon in the tray or launch BroTalk again to return. Right-click the icon and choose **Quit BroTalk** to end your call and exit. To make the close button exit, turn off **Settings → Background activity → Keep running when I close the window**. Enable desktop notifications for alerts. Click a message toast while it is visible to open the chat. Windows may not report clicks from Notification Center.
 
-**Android** — Allow notifications and use Home or switch apps during a call. The ongoing notification lets you return or end the call. BroTalk uses Firebase for incoming alerts when idle. Android can delay alerts on restricted devices. After a force stop, reopen BroTalk to receive alerts again.
+**Android** — Allow notifications and use Home or switch apps during a call. The ongoing notification lets you return, mute, unmute or end the call. Incoming actions open BroTalk to check that the call is still ringing and request any required permissions. Under **Settings → Background calls and messages**, check notification channels and retry failed Firebase registration. Registration retries can run after you switch apps. Android battery restrictions and connectivity can still delay alerts. After a force stop, reopen BroTalk to receive alerts again.
 
 ## Get started
 

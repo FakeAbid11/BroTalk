@@ -1,3 +1,10 @@
+BroTalk v0.1.18 improves background calls and message alerts on Windows and Android (version code 20).
+
+- Windows tracks new messages even if you read an older one on your phone. Click a message alert while the Windows toast is visible to return to the conversation.
+- Incoming calls appear over open Windows dialogs. Quitting during call setup cancels a delayed start, and receiving a screen share without a camera no longer shows an empty camera tile.
+- Android retries push registration after switching apps. In Settings, check registration and retry if it fails. Incoming call alerts offer Accept and Decline after checking that the call is still ringing.
+- The Android call notification owns the microphone controls. Relay screen sharing uses a separate status notification. Unanswered outgoing calls now time out locally if the network disappears.
+
 BroTalk v0.1.17 keeps calls and alerts available in the background on Windows and Android (version code 19).
 
 - On Windows, close the window to keep BroTalk in the system tray while signed in. Calls, cameras and screen sharing stay active. Click the tray icon or relaunch BroTalk to return. Right-click the icon to quit. You can turn this off in **Settings → Background activity**.

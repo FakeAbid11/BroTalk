@@ -2,6 +2,7 @@ package com.fakeabid11.brotalk
 
 import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
@@ -46,6 +47,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.*
@@ -57,18 +59,29 @@ import java.time.Instant
 class MainActivity : ComponentActivity() {
     var deepPeer by mutableStateOf<String?>(null)
     var deepCall by mutableStateOf<String?>(null)
+    var incomingAction: String? = null
     var windowFocused by mutableStateOf(false); private set
     override fun onWindowFocusChanged(hasFocus: Boolean) {super.onWindowFocusChanged(hasFocus);windowFocused=hasFocus}
     private fun readLink(value: Intent) {
         val session = Api.sessionSnapshot()
+        val incoming = value.component?.className == "$packageName.IncomingCallAction" &&
+            value.hasExtra("actor") && value.hasExtra("login_generation")
         val valid = notificationMatchesSession(
             value.getStringExtra("actor"), value.getLongExtra("revision", -1),
             if (value.hasExtra("login_generation")) value.getLongExtra("login_generation", -1) else null,
-            value.hasExtra("call_id"), session.value?.optJSONObject("user")?.text("id").orEmpty(), session.versions,
+            value.hasExtra("call_id") && !incoming, session.value?.optJSONObject("user")?.text("id").orEmpty(), session.versions,
         )
+        incomingAction = if (incoming && valid) value.action else null
         deepPeer=if(valid)value.getStringExtra("peer") else null;deepCall=if(valid)value.getStringExtra("call_id") else null
     }
-    override fun onCreate(savedInstanceState: Bundle?) { super.onCreate(savedInstanceState);readLink(intent);setContent { BroTalkTheme { Surface(Modifier.fillMaxSize()) { BroTalk(this) } } } }
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // A restored task can retain its original notification intent. Consume
+        // actions on fresh launches and onNewIntent only, without mutating it.
+        val restored = savedInstanceState != null || (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
+        if (!restored || intent.component?.className != "$packageName.IncomingCallAction") readLink(intent)
+        setContent { BroTalkTheme { Surface(Modifier.fillMaxSize()) { BroTalk(this) } } }
+    }
     override fun onStart() { super.onStart(); CallAlerts.setForeground(true) }
     override fun onStop() { CallAlerts.setForeground(false); super.onStop() }
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent);setIntent(intent);readLink(intent);CallAlerts.hint() }
@@ -204,6 +217,7 @@ private fun AuthScreen(onLogin: () -> Unit, onError: (String) -> Unit) {
     var foregroundSync by remember { mutableStateOf<ForegroundSync?>(null) }
     var reconnecting by remember { mutableStateOf(false) }
     var openedCall by remember { mutableStateOf<String?>(null) }
+    var answerFromNotification by remember { mutableStateOf<String?>(null) }
     val account = Api.me
     val conversation = remember(account, peer) { Conversations.get(account, peer.orEmpty()) }
     var messages by conversation.messages
@@ -225,6 +239,7 @@ private fun AuthScreen(onLogin: () -> Unit, onError: (String) -> Unit) {
             openDialog("");search="";lookup=null;dialogError="";pendingCall=null
             signedIn=false;snapshot=null;peer=null;messages=emptyList();draft="";users=emptyList();invites=emptyList()
             activity.deepCall=null;activity.deepPeer=null;openedCall=null;pending=false;reconnecting=false
+            activity.incomingAction=null;answerFromNotification=null
         }
     }
     fun refresh(){foregroundSync?.requestSnapshot();foregroundSync?.requestMessages()}
@@ -269,22 +284,21 @@ private fun AuthScreen(onLogin: () -> Unit, onError: (String) -> Unit) {
     LaunchedEffect(CallRuntime.error){CallRuntime.error.takeIf {it.isNotEmpty()}?.let {error=it;CallRuntime.error=""}}
     LaunchedEffect(signedIn,authRevision){
         if(!signedIn)return@LaunchedEffect
-        if(Build.VERSION.SDK_INT>=33)permissions.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
+        if (Build.VERSION.SDK_INT >= 33 && activity.incomingAction == null &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+            permissions.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
         CallRuntime.reconcileInterrupted(context)
         val session=Api.sessionSnapshot()
         val revision=session.revision
         val actor=session.value?.optJSONObject("user")?.text("id").orEmpty()
         fun current()=Api.sessionRevision==revision&&Api.me==actor&&Api.session!=null
         activity.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED){
-            launch {
-                // A failed registration retries on the next foreground transition.
-                runCatching { PushRegistration.register(CallSession(actor, revision)) }
-                syncSession()
-            }
+            PushRegistration.schedule(context)
             val sync=ForegroundSync(
                 scope=this,
                 snapshot={
                     if(!current()){syncSession();throw CancellationException("Session changed")}
+                    val requestedCall = activity.deepCall
                     val data=Api.call("snapshot") as JSONObject
                     currentCoroutineContext().ensureActive()
                     if(current()&&data.optJSONObject("me")?.text("id")==actor){
@@ -297,9 +311,30 @@ private fun AuthScreen(onLogin: () -> Unit, onError: (String) -> Unit) {
                         updatedCalls.filter { it.text("callee") == actor && it.text("status") == "active" }
                             .forEach { if (it.text("id") !in CallRuntime.dismissed) CallRuntime.dismissed += it.text("id") }
                         updatedCalls.forEach {CallRuntime.coordinator?.update(it)}
-                        activity.deepCall?.let { requested ->
-                            if(updatedCalls.any {it.text("id")==requested&&it.text("status") in listOf("ringing","active")})openedCall=requested
+                        activity.deepCall?.takeIf { it == requestedCall }?.let { requested ->
+                            val action = activity.incomingAction
+                            activity.incomingAction = null
                             activity.deepCall=null
+                            val ringing = updatedCalls.firstOrNull {
+                                it.text("id") == requested && it.text("callee") == actor && requested !in CallRuntime.dismissed &&
+                                    CallPolicy.canRing(it.text("status"), it.text("created_at"))
+                            }
+                            if (ringing != null && action == "DECLINE") {
+                                CallAlerts.actionStarted(requested)
+                                try {
+                                    val result = Api.callAt(revision, "call_decline", obj("id" to requested)) as JSONObject
+                                    if (current()) {
+                                        CallRuntime.dismissed += requested
+                                        CallAlerts.actionSucceeded(requested)
+                                        CallRuntime.coordinator?.update(result)
+                                    }
+                                } finally {
+                                    if (current() && requested !in CallRuntime.dismissed) CallAlerts.actionFailed(requested)
+                                }
+                            } else if (ringing != null) {
+                                openedCall = requested
+                                if (action == "ANSWER") answerFromNotification = requested
+                            }
                         }
                     }
                 },
@@ -337,13 +372,25 @@ private fun AuthScreen(onLogin: () -> Unit, onError: (String) -> Unit) {
         }
     }
     LaunchedEffect(account,peer){foregroundSync?.requestMessages()}
-    val me=snapshot?.optJSONObject("me");val people=snapshot?.optJSONArray("people")?.objects()?:emptyList();val friends=snapshot?.optJSONArray("friends")?.objects()?:emptyList();val selected=people.find {it.text("id")==peer};val calls=snapshot?.optJSONArray("calls")?.objects()?:emptyList();val call=CallRuntime.coordinator?.takeIf {it.session.isCurrent()&&!it.closed}?.call ?: calls.firstOrNull {it.text("status")=="ringing" && it.text("id") !in CallRuntime.dismissed}
+    val me=snapshot?.optJSONObject("me");val people=snapshot?.optJSONArray("people")?.objects()?:emptyList();val friends=snapshot?.optJSONArray("friends")?.objects()?:emptyList();val selected=people.find {it.text("id")==peer};val calls=snapshot?.optJSONArray("calls")?.objects()?:emptyList()
+    val ownedCall = CallRuntime.coordinator?.takeIf { it.session.isCurrent() && !it.closed }?.call
+    val call = ownedCall ?: calls.firstOrNull {
+        it.text("callee") == account && it.text("id") !in CallRuntime.dismissed &&
+            CallPolicy.canRing(it.text("status"), it.text("created_at"))
+    }
+    LaunchedEffect(call?.text("id"), call?.text("status"), ownedCall != null) {
+        if (call != null && ownedCall == null) {
+            delay(CallPolicy.ringingRemaining(call.text("created_at")) + 100)
+            if (account == Api.me && call.text("id") !in CallRuntime.dismissed) CallRuntime.dismissed += call.text("id")
+        }
+    }
     var expandedCall by remember(call?.text("id")) { mutableStateOf(true) }
     LaunchedEffect(activity.deepCall, call?.text("id")) {
         // A minimized owned call can be restored even before the network refresh.
-        if (activity.deepCall != null && call?.text("id") == activity.deepCall) {
+        if (activity.deepCall != null && ownedCall?.text("id") == activity.deepCall) {
             expandedCall = true
             activity.deepCall = null
+            activity.incomingAction = null
         }
     }
     LaunchedEffect(openedCall,call?.text("id")){if(openedCall!=null){if(call?.text("id")==openedCall)expandedCall=true;openedCall=null}}
@@ -410,7 +457,12 @@ private fun AuthScreen(onLogin: () -> Unit, onError: (String) -> Unit) {
             if(!compactComposer && CallRuntime.notice.isNotEmpty())Text(CallRuntime.notice,color=BroTalkColors.Secondary,style=MaterialTheme.typography.bodyMedium,modifier=Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=8.dp))
             if(!compactComposer && reconnecting)Text("Reconnecting…",color=BroTalkColors.Secondary,style=MaterialTheme.typography.bodySmall,modifier=Modifier.fillMaxWidth().background(BroTalkColors.Raised).padding(horizontal=16.dp,vertical=8.dp))
             // Keep the same call host mounted while switching between video and chat.
-            if(call!=null)key(call.text("id")){CallHost(call,me?.text("id")?:Api.me,people,activity,expandedCall,{expandedCall=it},{foregroundSync?.requestSnapshot()},{error=it})}
+            if (call != null) key(call.text("id")) {
+                CallHost(call, me?.text("id") ?: Api.me, people, activity, expandedCall,
+                    { expandedCall = it }, { foregroundSync?.requestSnapshot() }, { error = it },
+                    compactComposer = compactComposer, answerRequested = answerFromNotification == call.text("id"),
+                    consumeAnswer = { answerFromNotification = null })
+            }
             if(!callExpanded){
             if(peer!=null){
                 val listState=key(account,peer){rememberLazyListState()}

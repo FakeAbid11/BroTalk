@@ -20,4 +20,9 @@ object CallPolicy {
         val started = runCatching { Instant.parse(createdAt).toEpochMilli() }.getOrNull() ?: return false
         return nowMillis - started in -5000L..44999L
     }
+
+    fun ringingRemaining(createdAt: String, nowMillis: Long = System.currentTimeMillis()): Long {
+        val started = runCatching { Instant.parse(createdAt).toEpochMilli() }.getOrNull() ?: return 45_000L
+        return (45_000L - (nowMillis - started)).coerceIn(0L, 45_000L)
+    }
 }

@@ -39,6 +39,7 @@ internal class CallCoordinator(
     var ownedId: String = ""; private set
     private val commands = Channel<() -> Unit>(Channel.UNLIMITED)
     private var poll: Job? = null
+    private var ringingDeadline: Job? = null
     private var operation: Job? = null
     private var generation = 0L
     private var remoteOwned = false
@@ -119,7 +120,20 @@ internal class CallCoordinator(
             endNow(value.text("id"), notifyServer = false); return
         }
         call = value
+        if (value.text("status") == "ringing" && remoteOwned && ringingDeadline == null) {
+            // An offline phone cannot learn that the remote ringing period
+            // expired. Start one timer per call; old snapshots cannot renew it.
+            val remaining = CallPolicy.ringingRemaining(value.text("created_at"))
+            ringingDeadline = scope.launch {
+                delay(remaining + 2_000L) // allow a final answer at the deadline
+                enqueue {
+                    if (!closed && call?.text("status") == "ringing" && media == null) endNow(ownedId)
+                }
+            }
+        }
         if (value.text("status") == "active") {
+            ringingDeadline?.cancel()
+            ringingDeadline = null
             try {
                 if (media == null) {
                     // Retain ownership before startup so a partial failure is still stopped.
@@ -172,6 +186,7 @@ internal class CallCoordinator(
         if (session.isCurrent() && !releaseAnswer) CallRuntime.notice = "Call ended"
         generation++
         poll?.cancel()
+        ringingDeadline?.cancel()
         // Keep a pending Start response alive long enough to clean its returned ID.
         media?.stop()
         media = null
@@ -228,7 +243,9 @@ internal object CallRuntime {
         if (owned != null && owned.ownedId == id) owned.end(id)
         else {
             CallAlerts.actionSucceeded(id)
-            cleanup(cleanupScope, session, id, { action, body -> Api.callAt(session.revision, action, body) }) {}
+            // A ringing call shown here may have been answered on a different
+            // device since the last snapshot. Decline never ends an active call.
+            cleanup(cleanupScope, session, id, { _, body -> Api.callAt(session.revision, "call_decline", body) }) {}
         }
     }
 

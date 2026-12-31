@@ -11,6 +11,7 @@ const TRAY: &str = "brotalk";
 
 #[derive(Default)]
 pub struct Background {
+    signed_in: AtomicBool,
     enabled: AtomicBool,
     in_call: AtomicBool,
     explained: AtomicBool,
@@ -19,6 +20,7 @@ pub struct Background {
 
 impl Background {
     fn configure(&self, signed_in: bool, enabled: bool, in_call: bool, has_tray: bool) {
+        self.signed_in.store(signed_in, SeqCst);
         self.in_call.store(signed_in && in_call, SeqCst);
         self.enabled.store(signed_in && enabled && has_tray, SeqCst);
     }
@@ -36,6 +38,11 @@ pub fn open(app: &AppHandle) {
         }
         let _ = window.set_focus();
     }
+}
+
+#[tauri::command]
+pub fn restore_window(app: AppHandle) {
+    open(&app);
 }
 
 pub fn install(app: &App) -> tauri::Result<()> {
@@ -96,7 +103,7 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
             };
             let _ = app.notification().builder().title("BroTalk is running in the background").body(message).show();
         }
-    } else if state.in_call.load(SeqCst) && !state.quitting.load(SeqCst) {
+    } else if state.signed_in.load(SeqCst) {
         api.prevent_close();
         quit(app);
     }
@@ -105,7 +112,14 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
 fn quit(app: &AppHandle) {
     let state = app.state::<Background>();
     if state.quitting.swap(true, SeqCst) { return; }
-    if !state.in_call.load(SeqCst) || app.emit("brotalk-quit", ()).is_err() {
+    // The WebView can own a pending Start or Accept before its status update
+    // reaches the tray. Give every signed-in session the shutdown handshake.
+    if !state.signed_in.load(SeqCst) {
+        app.exit(0);
+        return;
+    }
+    if app.emit("brotalk-quit", ()).is_err() {
+        eprintln!("BroTalk: could not request call shutdown");
         app.exit(0);
         return;
     }
@@ -113,7 +127,8 @@ fn quit(app: &AppHandle) {
     // webview or offline connection must never strand a hidden process.
     let handle = app.clone();
     std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(3));
+        std::thread::sleep(Duration::from_secs(12));
+        eprintln!("BroTalk: call shutdown timed out");
         handle.exit(0);
     });
 }

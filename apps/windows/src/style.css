@@ -1368,6 +1368,9 @@ main {
 .video-stage.has-screen > .remote-video {
   left: 12px;
 }
+.video-stage.has-screen > .remote-video.audio-only {
+  display: none;
+}
 .video-stage .local-video {
   z-index: 3;
   right: 12px;
@@ -1514,6 +1517,14 @@ main {
 .ringing {
   padding: 24px;
   text-align: center;
+}
+.incoming-dialog.modal {
+  width: 384px;
+  padding: 0;
+}
+.incoming-dialog .ringing {
+  max-height: none;
+  border: 0;
 }
 .ringing > .avatar {
   width: 56px;

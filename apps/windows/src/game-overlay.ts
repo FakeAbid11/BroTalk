@@ -66,10 +66,12 @@ export function useGameOverlay(active: boolean, onError: (text: string) => void)
     const reset = () => setEnabled(false);
     window.addEventListener("keydown", escape);
     window.addEventListener("brotalk-session-expired", reset);
+    window.addEventListener("brotalk-restore", reset);
     return () => {
       disposed = true;
       window.removeEventListener("keydown", escape);
       window.removeEventListener("brotalk-session-expired", reset);
+      window.removeEventListener("brotalk-restore", reset);
       transition = transition.then(async () => {
         try { await restore?.(); }
         catch (error) { onError((error as Error).message); }

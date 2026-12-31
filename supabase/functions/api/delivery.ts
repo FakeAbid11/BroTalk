@@ -10,6 +10,13 @@ export function delivery(action: string, result: any) {
   };
 }
 
+// The callee can have multiple installations. A resolution hint lets every
+// ringing phone remove its alert, even if the app has no foreground socket.
+export function resolvesRing(action: string, call: { id?: string; status?: string; callee?: string } | null) {
+  return ["call_accept", "call_decline", "call_end"].includes(action) &&
+    !!call?.id && !!call.callee && !!call.status && call.status !== "ringing";
+}
+
 // Provider messages may contain identifiers or tokens. Only log a fixed set
 // of categories, once per batch, even if many devices reject the notification.
 const firebaseErrors = new Set([

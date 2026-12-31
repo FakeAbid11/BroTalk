@@ -24,10 +24,12 @@ export function useBackground(signedIn: boolean, inCall: boolean, onQuit: () => 
   useEffect(() => {
     if (!isTauri() || !signedIn) return;
     let disposed = false;
+    let closing = false;
     const unlisten = listen("brotalk-quit", () => {
-      if (disposed) return;
-      void onQuit().finally(() => invoke("finish_quit")).catch(() => {});
-    }).catch(() => undefined);
+      if (disposed || closing) return;
+      closing = true;
+      void onQuit().finally(() => invoke("finish_quit")).catch(() => console.warn("BroTalk: quit incomplete"));
+    }).catch(() => { console.warn("BroTalk: quit listener unavailable"); return undefined; });
     return () => {
       disposed = true;
       void unlisten.then(remove => remove?.());

@@ -1,5 +1,13 @@
 # Verification record
 
+## v0.1.18
+
+Hosted checks cover Windows message cursors, tray quit during pending and active calls, modal focus restoration and screen sharing without a remote camera. Database cases exercise delayed starts and caller-specific cancellation. Android fixtures cover task removal, notification actions, projection status and offline ringing expiry. The registration unit tests simulate a changed login or token during a retry.
+
+Physical checks: sign in and immediately switch apps on Android, interrupt connectivity and then restore it. Confirm registration and a real message and call push, including lock screen, notification permissions, remote cancellation, answering elsewhere and a fresh login. During a relay share, mute and unmute in both directions and check actual audio. Remove the task, use the ongoing controls and compare battery use after losing connectivity during a ring. Check landscape chat with the keyboard open while a call is minimized.
+
+On Windows, hide an active call for ten minutes, restore it and verify both participants still hear each other. Test the tray, opt-out and missing-tray fallback. Click an on-screen message toast, read a message on Android as another arrives, quit during a slow outgoing call and confirm there is no lingering ring. Check each dialog and the active overlay. These native and physical checks are separate from the hosted fixtures.
+
 ## v0.1.17
 
 Windows Rust tests cover closing with and without a tray, opting out, signing out and quitting. Browser fixtures check the background switch in both themes, preference restoration and the missing-tray fallback. The sync tests cover polling intervals and unread alerts after reconnecting or changing accounts.

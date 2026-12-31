@@ -6,7 +6,9 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
@@ -28,7 +30,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.withTimeout
 
 class BroTalkApplication : Application() {
     internal val audioPreferences by lazy { AudioPreferences(this) }
@@ -174,45 +176,65 @@ class CallService : Service() {
         super.onDestroy()
     }
 }
+internal fun clearMessageAlerts(context: Context) {
+    val manager = context.getSystemService(NotificationManager::class.java)
+    manager.activeNotifications.filter { it.notification.channelId == "messages" }
+        .forEach { manager.cancel(it.tag, it.id) }
+    context.getSharedPreferences("message_alerts", Context.MODE_PRIVATE).edit().clear().apply()
+}
+
 class PushService : FirebaseMessagingService() {
     override fun onNewToken(token: String) {
-        // Firebase may destroy the service as soon as this worker callback returns.
-        val session = CallSession.capture()
-        if (!session.isCurrent()) return
-        runBlocking {
-            runCatching { withTimeoutOrNull(8_000) { PushRegistration.register(session, token) } }
-        }
+        PushRegistration.schedule(this, replace = true)
     }
     override fun onMessageReceived(message: RemoteMessage) {
         val session = Api.sessionSnapshot()
         val credentials = session.value ?: return
         val data = message.data
         val actor = credentials.optJSONObject("user")?.text("id") ?: return
-        if (data["recipient"]?.let { it != actor } == true) return
+        if (data["recipient"] != actor) return
+        val id = data["id"]?.takeIf { it.isNotBlank() } ?: return
+        if (data["type"] !in listOf("message", "call")) return
         val isCall = data["type"] == "call"
         if(isCall) CallAlerts.hint()
         val sessionRevision = session.revision
-        runBlocking {withTimeoutOrNull(8000) {
+        if (isCall && data["resolved"] == "true") {
+            CallAlerts.receivePush(null, id, actor, sessionRevision)
+            return
+        }
+        if (isCall) {
             runCatching {
-                if(isCall) {
-                    val state=Api.callAt(sessionRevision,"snapshot") as org.json.JSONObject
-                    val call = state.getJSONArray("calls").objects().find { it.text("id") == data["id"] && it.text("callee") == actor }
-                    withContext(Dispatchers.Main.immediate) {
-                        CallAlerts.receivePush(call, data["id"] ?: "", actor, sessionRevision)
+                runBlocking {
+                    val state = boundedRetry(2, 8_000, longArrayOf(400)) {
+                        withTimeout(3_700) { Api.callAt(sessionRevision, "snapshot") as org.json.JSONObject }
                     }
-                    return@runCatching
+                    val call = state.getJSONArray("calls").objects().find { it.text("id") == id && it.text("callee") == actor }
+                    withContext(Dispatchers.Main.immediate) { CallAlerts.receivePush(call, id, actor, sessionRevision) }
                 }
-                if(Api.session == null || Api.me != actor || Api.sessionRevision != sessionRevision) return@runCatching
-                val open = Intent(this@PushService, MainActivity::class.java).putExtra("peer", data["peer"]).putExtra("actor",actor)
-                    .putExtra("revision",sessionRevision).putExtra("login_generation",session.loginGeneration).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                val pending = PendingIntent.getActivity(this@PushService, (data["id"] ?: "").hashCode(), open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-                val notification = NotificationCompat.Builder(this@PushService, "messages")
-                    .setSmallIcon(R.drawable.ic_brotalk).setContentTitle(data["title"] ?: "BroTalk").setContentText(data["body"] ?: "Open BroTalk")
-                    .setContentIntent(pending).setAutoCancel(true).setCategory(NotificationCompat.CATEGORY_MESSAGE)
-                    .setPriority(NotificationCompat.PRIORITY_DEFAULT).build()
-                if(Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(this@PushService, Manifest.permission.POST_NOTIFICATIONS)==PackageManager.PERMISSION_GRANTED)
-                    NotificationManagerCompat.from(this@PushService).notify((data["id"] ?: "").hashCode(),notification)
-            }
-        }}
+            }.onFailure { android.util.Log.w("BroTalk", "Incoming call validation unavailable") }
+            return
+        }
+        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
+        val open = Intent(this, MainActivity::class.java).putExtra("peer", data["peer"]).putExtra("actor", actor)
+            .putExtra("revision", sessionRevision).putExtra("login_generation", session.loginGeneration)
+            .setData(Uri.parse("brotalk://message/${session.loginGeneration}/$id")).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        val pending = PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val notification = NotificationCompat.Builder(this, "messages")
+            .setSmallIcon(R.drawable.ic_brotalk).setContentTitle(data["title"] ?: "BroTalk").setContentText(data["body"] ?: "Open BroTalk")
+            .setContentIntent(pending).setAutoCancel(true).setOnlyAlertOnce(true).setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT).build()
+        // Serialize posting with account invalidation. Keep a bounded history
+        // across process restarts, including notifications already dismissed.
+        synchronized(Api) {
+            if (Api.sessionRevision != sessionRevision || Api.me != actor) return
+            val prefs = getSharedPreferences("message_alerts", Context.MODE_PRIVATE)
+            val key = session.loginGeneration.toString()
+            val recent = prefs.getString(key, "").orEmpty().split(',').filter(String::isNotEmpty)
+            if (id in recent) return
+            runCatching {
+                NotificationManagerCompat.from(this).notify("message:$id", 1, notification)
+                prefs.edit().putString(key, (recent + id).takeLast(64).joinToString(",")).apply()
+            }.onFailure { android.util.Log.w("BroTalk", "Message notification unavailable") }
+        }
     }
 }

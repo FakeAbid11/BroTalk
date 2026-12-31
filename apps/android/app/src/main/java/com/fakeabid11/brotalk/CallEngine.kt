@@ -484,7 +484,7 @@ internal class CallEngine(private val context: Context, val id: String, private 
         val deviceAudio = next.deviceAudio
         if(r!=null) {
             r.screenShareTrackCaptureDefaults=LocalVideoTrackOptions(isScreencast=true,captureParams=VideoCaptureParameter(dimensions.first,dimensions.second,fps))
-            check(r.localParticipant.setScreenShareEnabled(true,ScreenCaptureParams(data,11,callNotification(context),onStop={stopShare(next)}))) {"Screen sharing could not start"}
+            check(r.localParticipant.setScreenShareEnabled(true,ScreenCaptureParams(data,11,projectionNotification(context),onStop={stopShare(next)}))) {"Screen sharing could not start"}
             if(stopped || room!==r)return
             if (deviceAudio && Build.VERSION.SDK_INT >= 29) {
                 check(ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
