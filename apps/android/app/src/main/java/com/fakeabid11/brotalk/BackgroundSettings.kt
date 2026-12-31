@@ -25,14 +25,17 @@ internal fun BackgroundSettings(activity: MainActivity) {
     fun blockedChannels(): List<String> {
         val manager = activity.getSystemService(NotificationManager::class.java)
         val channels = mapOf("calls" to "incoming calls", "messages" to "messages", "ongoing" to "call controls")
+        if (!manager.areNotificationsEnabled()) return channels.values.toList()
         return channels.filterKeys { id ->
-            !manager.areNotificationsEnabled() || manager.getNotificationChannel(id)?.importance == NotificationManager.IMPORTANCE_NONE
+            manager.getNotificationChannel(id)?.importance == NotificationManager.IMPORTANCE_NONE
         }.values.toList()
     }
     fun restricted() = Build.VERSION.SDK_INT >= 28 &&
         activity.getSystemService(ActivityManager::class.java).isBackgroundRestricted
-    var blocked by remember { mutableStateOf(blockedChannels()) }
-    var limited by remember { mutableStateOf(restricted()) }
+    var blocked by remember { mutableStateOf(emptyList<String>()) }
+    var limited by remember { mutableStateOf(false) }
+    val registration by PushRegistration.status.collectAsState()
+    val push = registration.takeIf { it.first == Api.sessionSnapshot().loginGeneration }?.second ?: PushState.Pending
     DisposableEffect(activity) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
@@ -61,6 +64,17 @@ internal fun BackgroundSettings(activity: MainActivity) {
             onClick = { open(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName)) },
             modifier = Modifier.fillMaxWidth().padding(top = 8.dp), shape = MaterialTheme.shapes.small,
         ) { Text("Notification settings") }
+        Text(when (push) {
+            PushState.Registered -> "Push notifications registered on this device."
+            PushState.Pending -> "Waiting to register for incoming alerts…"
+            PushState.Retrying -> "Couldn’t register for incoming alerts. Retrying automatically."
+            PushState.Failed -> "Incoming alerts may be delayed. Check your connection and Google Play services."
+        }, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 8.dp),
+            color = if (push == PushState.Failed) BroTalkColors.ErrorText else BroTalkColors.Secondary)
+        if (push == PushState.Failed || push == PushState.Retrying) {
+            OutlinedButton(onClick = { PushRegistration.schedule(activity, replace = true) },
+                modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small) { Text("Retry registration") }
+        }
         if (limited) {
             Text("Android restricts BroTalk in the background. Check battery usage if alerts arrive late.",
                 color = BroTalkColors.ErrorText, style = MaterialTheme.typography.bodyMedium)

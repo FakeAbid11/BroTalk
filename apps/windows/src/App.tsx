@@ -44,7 +44,8 @@ import {
   Trash2,
 } from "lucide-react";
 import { version } from "../../../package.json";
-import { isTauri } from "@tauri-apps/api/core";
+import { flushSync } from "react-dom";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import {
   activeCall,
   otherParty,
@@ -73,7 +74,7 @@ import { LinkPreview } from "./link-preview";
 import { Conversations } from "./conversations";
 import { useUpdates } from "./use-updates";
 import { useBackground } from "./background";
-import { gainedUnread, snapshotDelay } from "./background-sync";
+import { MessageAlerts, snapshotDelay } from "./background-sync";
 import { Appearance } from "./appearance";
 import { acceptOwnedCall, endCallRemotely, newerCall, reconcileCalls, OwnedCalls } from "./call-lifecycle";
 
@@ -553,6 +554,20 @@ function Auth({ onLogin }: { onLogin: () => void }) {
     </div>
   );
 }
+function IncomingDialog({ children }: { children: ReactNode }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const node = dialog.current!;
+    const previous = document.activeElement;
+    node.showModal();
+    return () => {
+      node.close();
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
+    };
+  }, []);
+  return <dialog ref={dialog} className="modal incoming-dialog" aria-label="Incoming call"
+    onCancel={event => event.preventDefault()}>{children}</dialog>;
+}
 function VideoPane({
   stream,
   muted = false,
@@ -606,6 +621,7 @@ function QualityIndicator({ controller, status }: { controller: CallMedia; statu
 
 function CallView({
   call,
+  aboveDialog,
   me,
   name,
   onChange,
@@ -614,6 +630,7 @@ function CallView({
   onAccept,
 }: {
   call: Call;
+  aboveDialog: boolean;
   me: string;
   name: string;
   onChange: () => void;
@@ -750,8 +767,8 @@ function CallView({
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
   }, [overlay.enabled, media?.camera, media?.sharing, media?.canShare, quality, fps]);
-  if (call.status === "ringing")
-    return (
+  if (call.status === "ringing") {
+    const panel = (
       <div className="call-panel ringing">
         <Avatar name={name} />
         <h2>{name}</h2>
@@ -788,6 +805,8 @@ function CallView({
         </div>
       </div>
     );
+    return aboveDialog && call.callee === me ? <IncomingDialog>{panel}</IncomingDialog> : panel;
+  }
   const suppression = media?.noiseSuppression;
   // A failed picker keeps the previous screen live. A failed handoff can
   // stop both captures. Read the latest media state after the operation.
@@ -820,7 +839,8 @@ function CallView({
       <div
         className={`video-stage ${media?.receivingScreen ? "has-screen" : ""}`}
       >
-        <VideoPane stream={media?.remote} className="remote-video" />
+        <VideoPane stream={media?.remote} className={media?.receivingScreen && !media.remote.getVideoTracks().length
+          ? "remote-video audio-only" : "remote-video"} />
         {!media?.remote.getVideoTracks().length && (
           <div className="voice-avatar">
             <Avatar name={name} />
@@ -1019,9 +1039,11 @@ export default function App() {
     selectedRef = useRef(selected), snapshotRef = useRef(snapshot), modalRef = useRef(modal),
     lastTyping = useRef(0), fetching = useRef<number | null>(null),
     lastCalls = useRef(new Set<string>()), endedCalls = useRef(new Set<string>()),
+    messageAlerts = useRef(new MessageAlerts()), refreshQueued = useRef(false),
+    starting = useRef<{ id: string; response: Promise<Call> } | null>(null), closing = useRef(false),
     pendingCallRef = useRef<Call | null>(null),
     ownedCalls = useRef(new OwnedCalls()), recoveredSession = useRef<number | undefined>(undefined),
-    acceptingCalls = useRef(new Set<string>()),
+    acceptingCalls = useRef(new Map<string, Promise<Call>>()),
     conversations = useRef(new Conversations()), selectionRevision = useRef(0), dialogRevision = useRef(0),
     lookupRevision = useRef(0), followBottom = useRef(true), loadingHistory = useRef(false),
     catchUp = useRef<() => void>(() => {}), readVisible = useRef<() => void>(() => {}),
@@ -1035,11 +1057,26 @@ export default function App() {
   const replyingTo = replyId ? messages.find((m) => m.id === replyId) : undefined;
   const updates = useUpdates(signedIn && !!me, !!call);
   const quit = useCallback(async () => {
-    // Unmount CallView immediately so capture stops even while offline.
-    setQuitting(true);
     const actor = currentSession()?.user.id;
     const id = actor && ownedCalls.current.current(actor);
-    if (actor && id) await cleanupCall(actor, id);
+    const pending = starting.current;
+    closing.current = true;
+    const accepting = [...acceptingCalls.current.entries()];
+    if (id) endedCalls.current.add(id);
+    for (const [key] of accepting) endedCalls.current.add(key.split(":")[1]);
+    // Stop capture synchronously, before waiting for any network response.
+    flushSync(() => setQuitting(true));
+    if (actor && id) {
+      if (pending?.id === id) {
+        // Cancel immediately. Keep the marker until Start settles and retry
+        // after a late commit, including against older servers.
+        const request = bindSessionApi();
+        await Promise.allSettled([endCallRemotely(id, "call_end", request), pending.response]);
+        await cleanupCall(actor, id, "call_end", request);
+      } else await cleanupCall(actor, id);
+    }
+    // A pending answer only owns the call when the server confirms it.
+    await Promise.allSettled(accepting.map(([, response]) => response));
   }, []);
   const background = useBackground(signedIn,
     !!call && (call.status === "active" || call.caller === me?.id), quit);
@@ -1075,6 +1112,9 @@ export default function App() {
   function resetAccount() {
     selectionRevision.current++;
     fetching.current = null;
+    refreshQueued.current = false;
+    messageAlerts.current = new MessageAlerts();
+    starting.current = null;
     conversations.current.clear();
     setReacting(new Set());
     ownedCalls.current.reset();
@@ -1098,10 +1138,11 @@ export default function App() {
   }
   async function refresh() {
     const owner = sessionRevision();
-    if (fetching.current === owner || !currentSession()) return;
+    if (!currentSession()) return;
+    if (fetching.current === owner) { refreshQueued.current = true; return; }
     fetching.current = owner;
     try {
-      const data = await api<Snapshot>("snapshot", {}, { timeoutMs: 5000 });
+      const data = await api<Snapshot>("snapshot", { alerts: true }, { timeoutMs: 5000 });
       if (!isSessionCurrent(owner)) return;
       const previous = snapshotRef.current;
       const previousCalls = previous?.calls || [];
@@ -1122,26 +1163,58 @@ export default function App() {
       snapshotRef.current = data;
       setSnapshot(data);
       setConnection("Connected");
-      if (gainedUnread(previous, data)) void notify("New message", "A friend sent you a message.", owner);
+      for (const peer of messageAlerts.current.update(previous, data)) messageAlert(peer, owner);
       const c = activeCall(data.calls.filter((item) => ownedCalls.current.visible(data.me.id, item)));
       if (c) setCallEnded("");
       if (c?.callee === data.me.id && c.status === "ringing" && !lastCalls.current.has(c.id)) {
         lastCalls.current.add(c.id);
-        void notify("Incoming call", `${data.people.find((p) => p.id === c.caller)?.username || "A friend"} is calling.`, owner);
+        void notify("Incoming call", `${data.people.find((p) => p.id === c.caller)?.username || "A friend"} is calling.`, owner, { call: c.id });
       }
     } catch (e) {
       if (isSessionCurrent(owner)) { setConnection("Reconnecting"); setError((e as Error).message); }
-    } finally { if (fetching.current === owner) fetching.current = null; }
+    } finally {
+      if (fetching.current === owner) {
+        fetching.current = null;
+        if (refreshQueued.current && isSessionCurrent(owner)) {
+          refreshQueued.current = false;
+          void refresh();
+        }
+      }
+    }
   }
-  async function notify(title: string, body: string, owner = sessionRevision()) {
+  function messageAlert(peer: string, owner: number) {
+    void notify("New message", "A friend sent you a message.", owner, { peer });
+  }
+  async function notify(title: string, body: string, owner: number, target: { peer?: string; call?: string }) {
     const viewingChat = () => document.hasFocus() && document.visibilityState === "visible" &&
-      !document.querySelector(".game-overlay");
+      !document.querySelector(".game-overlay") && !(target.call && modalRef.current);
     if (!isTauri() || viewingChat()) return;
     try {
       const n = await import("@tauri-apps/plugin-notification");
-      if (await n.isPermissionGranted() && isSessionCurrent(owner) && !viewingChat()) n.sendNotification({ title, body });
-    } catch {}
+      if (await n.isPermissionGranted() && isSessionCurrent(owner) && !viewingChat()) {
+        if (target.call && !snapshotRef.current?.calls.some(c => c.id === target.call && c.status === "ringing")) return;
+        n.sendNotification({ title, body, extra: { ...target, session: alertSession.current } });
+      }
+    } catch { console.warn("BroTalk: desktop notification unavailable"); }
   }
+  const alertSession = useRef("");
+  useEffect(() => {
+    if (!signedIn || !isTauri()) return;
+    const session = alertSession.current = crypto.randomUUID();
+    const listener = import("@tauri-apps/plugin-notification").then(n => n.onAction(({ notification }) => {
+      const target = notification?.extra;
+      if (alertSession.current !== session || target?.session !== session) return;
+      if (typeof target.peer === "string" && snapshotRef.current?.people.some(p => p.id === target.peer)) {
+        setSelected(target.peer);
+      }
+      window.dispatchEvent(new Event("brotalk-restore"));
+      void invoke("restore_window").catch(() => console.warn("BroTalk: could not restore window"));
+    })).catch(() => undefined);
+    return () => {
+      alertSession.current = "";
+      void listener.then(handle => handle?.unregister()).catch(() => {});
+    };
+  }, [signedIn]);
   useEffect(() => {
     let active = true;
     void restoreSession().then((session) => { if (active) { setSignedIn(!!session); setReady(true); } });
@@ -1175,7 +1248,12 @@ export default function App() {
     const channel = supabase?.channel(`updates-${currentSession()?.user.id}`)
       .on("postgres_changes", { event: "*", schema: "public" }, (payload) => {
         if (!isSessionCurrent(owner)) return;
-        if (payload.table === "messages") catchUp.current();
+        if (payload.table === "messages") {
+          catchUp.current();
+          if (payload.eventType === "INSERT" && messageAlerts.current.insert(payload.new)) {
+            messageAlert(payload.new.sender, owner);
+          }
+        }
         clearTimeout(scheduled);
         scheduled = setTimeout(() => void refresh(), 200);
       }).subscribe(status => {
@@ -1288,7 +1366,9 @@ export default function App() {
     });
   };
   async function cleanupCall(actor: string, id: string, action = "call_end", request = bindSessionApi()) {
-    if (await endCallRemotely(id, action, request)) ownedCalls.current.confirmed(actor, id);
+    if (await endCallRemotely(id, action, request)) {
+      if (starting.current?.id !== id) ownedCalls.current.confirmed(actor, id);
+    } else console.warn("BroTalk: call cleanup unconfirmed");
   }
   function logOut() {
     const actor = currentSession()?.user.id;
@@ -1310,13 +1390,14 @@ export default function App() {
     if (!actor || call.callee !== actor || endedCalls.current.has(call.id)) return;
     const key = `${owner}:${call.id}`;
     if (acceptingCalls.current.has(key)) return;
-    acceptingCalls.current.add(key);
     let confirmed = false;
     try {
-      const saved = await acceptOwnedCall(actor, call.id, request, (user, id) => {
+      const response = acceptOwnedCall(actor, call.id, request, (user, id) => {
         confirmed = true;
         ownedCalls.current.claim(user, id);
       }, () => endedCalls.current.has(call.id), (user, id) => cleanupCall(user, id, "call_end", request));
+      acceptingCalls.current.set(key, response);
+      const saved = await response;
       if (!isSessionCurrent(owner)) return;
       if (endedCalls.current.has(call.id)) return;
       const value = snapshotRef.current;
@@ -1347,9 +1428,16 @@ export default function App() {
     setPendingCall(pending);
     setCallEnded("");
     try {
-      const saved = await request<Call>("call_start", { id, peer, kind }, { timeoutMs: 10000 });
+      const response = request<Call>("call_start", { id, peer, kind }, { timeoutMs: 10000 });
+      starting.current = { id, response };
+      const saved = await response.finally(() => {
+        if (starting.current?.id === id) starting.current = null;
+      });
       if (!isSessionCurrent(owner)) return;
-      if (endedCalls.current.has(id)) { void cleanupCall(account, id, "call_end", request); return; }
+      if (endedCalls.current.has(id)) {
+        if (!closing.current) void cleanupCall(account, id, "call_end", request);
+        return;
+      }
       pendingCallRef.current = null;
       setPendingCall(null);
       const value = snapshotRef.current;
@@ -1364,6 +1452,7 @@ export default function App() {
       // A snapshot may already have confirmed creation while its response was lost.
       if (!endedCalls.current.has(id) && snapshotRef.current?.calls.some((item) => item.id === id)) return;
       if (!endedCalls.current.has(id)) { endCall(id); setError((e as Error).message); }
+      else if (!closing.current) void cleanupCall(account, id, "call_end", request);
     }
   }
   function reply(id?: string) {
@@ -1704,6 +1793,7 @@ export default function App() {
         {call && me && (
           <CallView
             key={call.id}
+            aboveDialog={!!modal}
             call={call}
             me={me.id}
             name={

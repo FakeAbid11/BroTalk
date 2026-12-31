@@ -248,8 +248,18 @@ async function openFixture(viewport, mode = "friends", initialTheme) {
     if (updates) {
       // The native bridge stays inside this isolated browser fixture.
       window.isTauri = true;
+      window.__finished = 0;
+      window.__callbacks = [];
+      window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
       window.__TAURI_INTERNALS__ = {
+        transformCallback(fn) { return window.__callbacks.push(fn) - 1; },
         async invoke(command, args) {
+          if (command === "plugin:event|listen" && args.event === "brotalk-quit") {
+            window.__quit = window.__callbacks[args.handler];
+            return args.handler;
+          }
+          if (command === "plugin:event|unlisten") return;
+          if (command === "finish_quit") { window.__finished++; return; }
           if (command === "load_session") return JSON.stringify(session);
           if (command === "plugin:app|version") return "0.1.0";
           if (command === "set_background_mode") {
@@ -1209,6 +1219,69 @@ try {
       await eventually(() => fixture.requests.some((item) => item.action === "read" && item.body.message_id === burst.at(-1).id), "Visible incoming message receives precise read acknowledgement");
       assert.equal(fixture.requests.filter((item) => item.action === "read").every((item) => typeof item.body.message_id === "string"), true, "UI sends message-scoped read receipts");
       await capture(page, `conversation-catchup-${suffix}`);
+      await context.close();
+    }
+    {
+      const { context, page, fixture } = await openFixture(viewport);
+      await page.getByRole("button", { name: "Settings", exact: true }).click();
+      const field = page.locator('input[name="current"]');
+      await field.fill("unfinished");
+      fixture.snapshot.calls.push({ ...call, caller: friend, callee: me, status: "ringing", created_at: new Date().toISOString() });
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      const incoming = page.getByRole("dialog", { name: "Incoming call" });
+      await inViewport(incoming.getByRole("button", { name: "Accept" }), "Accept above Settings");
+      await capture(page, `incoming-over-settings-${suffix}`);
+      await incoming.getByRole("button", { name: "Decline" }).click();
+      await incoming.waitFor({ state: "hidden" });
+      assert.equal(await field.inputValue(), "unfinished");
+      await page.waitForFunction(() => document.activeElement?.getAttribute("name") === "current");
+      await context.close();
+    }
+    if (viewport.width === 760) {
+      const { context, page, fixture } = await openFixture(viewport, "updates");
+      const id = await startFixtureCall(page, fixture);
+      fixture.snapshot.calls[0].callee_sharing = true;
+      await page.evaluate(() => {
+        const pc = window.__fixturePeers.at(-1);
+        const canvas = document.createElement("canvas");
+        const track = canvas.captureStream(1).getVideoTracks()[0];
+        pc.ontrack({ transceiver: pc.transceivers[2], track });
+        track.onunmute();
+        window.dispatchEvent(new Event("focus"));
+      });
+      await page.locator(".screen-video").waitFor();
+      assert.equal(await page.locator(".remote-video").isVisible(), false);
+      assert.equal(await page.locator(".remote-video").count(), 1, "Audio playback stays mounted");
+      await capture(page, `screen-without-camera-${suffix}`);
+      const cleanup = fixture.defer("call_end");
+      await page.evaluate(() => { window.__quit(); window.__quit(); });
+      assert.equal((await cleanup.started).id, id);
+      assert.equal(await page.evaluate(() => window.__fixtureTracks.every(track => track.readyState === "ended")), true);
+      assert.equal(await page.evaluate(() => window.__finished), 0);
+      cleanup.release({ ...call, id, status: "ended" });
+      await page.waitForFunction(() => window.__finished === 1);
+      assert.equal((await cleanupMarkers(page)).length, 0);
+      await context.close();
+    }
+    if (viewport.width === 1120) {
+      const { context, page, fixture } = await openFixture(viewport, "updates");
+      const start = fixture.defer("call_start"), early = fixture.defer("call_end");
+      await friendConversation(page, "Nadia");
+      await page.getByRole("button", { name: "Video call", exact: true }).click();
+      const { id } = await start.started;
+      await page.evaluate(() => window.__quit());
+      assert.equal((await early.started).id, id);
+      early.release({});
+      await early.completed;
+      assert.equal(await page.evaluate(() => window.__finished), 0);
+      assert.equal((await cleanupMarkers(page))[0].callId, id);
+      const late = { ...call, id, status: "ringing" };
+      fixture.snapshot.calls.push(late);
+      start.release(late);
+      await page.waitForFunction(() => window.__finished === 1);
+      assert.equal(late.status, "ended");
+      assert.equal((await cleanupMarkers(page)).length, 0);
+      assert.equal(await page.evaluate(() => window.__fixtureTracks.length), 0);
       await context.close();
     }
     for (const mode of ["call-failure", "incoming"]) {

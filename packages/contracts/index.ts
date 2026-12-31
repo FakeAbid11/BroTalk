@@ -56,6 +56,7 @@ export interface Snapshot {
   blocks: string[];
   blocked_profiles?: Pick<Profile, "id" | "username">[];
   unread: Record<string, number>;
+  unread_latest?: Record<string, MessagePosition>;
   calls: Call[];
 }
 export interface Session {

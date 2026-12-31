@@ -10,6 +10,7 @@ import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.Ringtone
 import android.media.RingtoneManager
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -179,13 +180,21 @@ object CallAlerts {
         if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
         val manager = NotificationManagerCompat.from(context)
         if (!manager.areNotificationsEnabled()) return
-        val open = Intent(context, MainActivity::class.java).putExtra("peer", call.caller).putExtra("call_id", call.id)
-            .putExtra("actor", owner).putExtra("revision", revision)
-            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-        val pending = PendingIntent.getActivity(context, call.id.hashCode(), open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val generation = Api.sessionSnapshot().loginGeneration
+        fun intent(action: String): PendingIntent {
+            val target = Intent(action).setClassName(context, "${context.packageName}.IncomingCallAction")
+                .setData(Uri.parse("brotalk://incoming/$generation/${call.id}"))
+                .putExtra("call_id", call.id).putExtra("actor", owner).putExtra("revision", revision)
+                .putExtra("login_generation", generation)
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            return PendingIntent.getActivity(context, 0, target, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        }
         val notification = NotificationCompat.Builder(context, "calls").setSmallIcon(R.drawable.ic_brotalk)
             .setContentTitle("Incoming call").setContentText("A friend is calling you.")
-            .setContentIntent(pending).setAutoCancel(true).setOnlyAlertOnce(true)
+            .setContentIntent(intent("OPEN")).setAutoCancel(true).setOnlyAlertOnce(true)
+            .addAction(R.drawable.ic_overlay_call_end, "Decline", intent("DECLINE"))
+            .addAction(NotificationCompat.Action.Builder(R.drawable.ic_brotalk, "Accept", intent("ANSWER"))
+                .setAuthenticationRequired(true).build())
             .setCategory(NotificationCompat.CATEGORY_CALL).setPriority(NotificationCompat.PRIORITY_HIGH)
             .setTimeoutAfter(call.remaining(now)).build()
         runCatching { manager.notify("incoming:${call.id}", 11, notification) }.onSuccess { posted += call.id }

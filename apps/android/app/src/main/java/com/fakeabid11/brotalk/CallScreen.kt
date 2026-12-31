@@ -76,6 +76,9 @@ internal fun CallHost(
     onExpandedChange: (Boolean) -> Unit,
     onRefresh: () -> Unit,
     onError: (String) -> Unit,
+    compactComposer: Boolean = false,
+    answerRequested: Boolean = false,
+    consumeAnswer: () -> Unit = {},
 ) {
     val id = call.text("id")
     val incoming = call.text("callee") == me
@@ -167,6 +170,14 @@ internal fun CallHost(
             accepting = false
             CallAlerts.actionFailed(id)
             reportError(error.message ?: "Could not request call permissions")
+        }
+    }
+
+    LaunchedEffect(answerRequested) {
+        if (answerRequested) {
+            consumeAnswer()
+            if (incoming && session.isCurrent() && CallPolicy.canRing(latestStatus, call.text("created_at")) &&
+                activity.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) acceptCall()
         }
     }
 
@@ -263,7 +274,7 @@ internal fun CallHost(
     val enabled = current != null && isCurrent(current)
 
     if (!expanded) {
-        CompactCallBar(name, status, current?.takeIf { it.sharing }?.sharingLabel(), ending, { onExpandedChange(true) }, ::endCall)
+        CompactCallBar(name, status, current?.takeIf { it.sharing }?.sharingLabel(), ending, { onExpandedChange(true) }, ::endCall, compactComposer)
     } else if (ringing) {
         RingingCall(
             name = name,
@@ -615,9 +626,9 @@ private fun CallHeader(name: String, status: String, onMinimize: () -> Unit) {
 }
 
 @Composable
-private fun CompactCallBar(name: String, status: String, sharing: String?, ending: Boolean, onReturn: () -> Unit, onEnd: () -> Unit) {
+private fun CompactCallBar(name: String, status: String, sharing: String?, ending: Boolean, onReturn: () -> Unit, onEnd: () -> Unit, compact: Boolean) {
     Row(
-        Modifier.fillMaxWidth().background(CallPanelColor).padding(horizontal = 12.dp, vertical = 8.dp),
+        Modifier.fillMaxWidth().background(CallPanelColor).padding(horizontal = 12.dp, vertical = if (compact) 0.dp else 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -629,8 +640,8 @@ private fun CompactCallBar(name: String, status: String, sharing: String?, endin
         ) {
             Icon(if (sharing != null) Icons.Default.ScreenShare else Icons.Default.Call, null, tint = if (sharing != null) CallSharing else CallAccent)
             Column(Modifier.weight(1f)) {
-                Text("Return to call · $name", color = BroTalkColors.Text, style = MaterialTheme.typography.labelLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text(if (ending) status else sharing ?: status, color = if (!ending && sharing != null) CallSharing else CallSecondary,
+                Text("Return to call · $name", color = BroTalkColors.Text, style = MaterialTheme.typography.labelLarge, maxLines = if (compact) 1 else 2, overflow = TextOverflow.Ellipsis)
+                if (!compact) Text(if (ending) status else sharing ?: status, color = if (!ending && sharing != null) CallSharing else CallSecondary,
                     style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }

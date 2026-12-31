@@ -1,6 +1,8 @@
 package com.fakeabid11.brotalk
 
 import android.Manifest
+import android.app.ActivityManager
+import android.app.Notification
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
@@ -368,18 +370,83 @@ class ReliabilityInstrumentedTest {
         remote = call(id, "active")
         compose.waitUntil(7_000) { starts.get() == 1 }
         val owner = CallRuntime.coordinator!!
+        val tasks = context.getSystemService(ActivityManager::class.java)
+        var taskId = -1
+        scenario!!.onActivity { activity ->
+            taskId = activity.taskId
+            activity.finishAndRemoveTask()
+        }
+        compose.waitUntil(5_000) { tasks.appTasks.none { it.taskInfo.taskId == taskId } }
         scenario!!.close()
         scenario = null
         assertSame(owner, CallRuntime.coordinator)
         assertEquals(0, stops.get())
         val manager = context.getSystemService(NotificationManager::class.java)
         fun ongoing() = manager.activeNotifications.firstOrNull { it.id == 10 }?.notification
-        compose.waitUntil(5_000) { ongoing()?.actions?.any { it.title.toString() == "End call" } == true }
+        compose.waitUntil(5_000) { ongoing()?.actions?.isNotEmpty() == true }
         val notification = requireNotNull(ongoing())
         assertNotNull(notification.contentIntent)
-        notification.actions.first { it.title.toString() == "End call" }.actionIntent.send()
+        assertEquals(Notification.CallStyle::class.java.name, notification.extras.getString(Notification.EXTRA_TEMPLATE))
+        assertTrue(notification.flags and Notification.FLAG_ONGOING_EVENT != 0)
+        // FakeMedia has no microphone, so CallStyle supplies only its localized hang-up action.
+        notification.actions.single().actionIntent.send()
         compose.waitUntil(5_000) { stops.get() == 1 && id in ended && ongoing() == null }
         assertEquals(1, starts.get())
+    }
+
+    @Test fun offlineOutgoingRingExpiresWithoutASuccessfulSnapshot() {
+        handler = { action, body -> when (action) {
+            "call_start" -> call(body.text("id")).put("created_at", Instant.now().minusSeconds(44).toString()).also { remote = it }
+            "snapshot" -> if (remote == null) snapshot() else throw java.io.IOException("Offline")
+            "call_end" -> { ended += body.text("id"); JSONObject() }
+            "message_sync", "messages" -> JSONArray()
+            else -> JSONObject()
+        } }
+        launch(peer = true)
+        compose.onNodeWithContentDescription("Voice call").performClick()
+        compose.waitUntil(5_000) { remote != null }
+        scenario!!.moveToState(Lifecycle.State.CREATED)
+        compose.waitUntil(9_000) { CallRuntime.coordinator == null && remote!!.text("id") in ended }
+        assertEquals(0, starts.get())
+        val manager = context.getSystemService(NotificationManager::class.java)
+        compose.waitUntil(5_000) { manager.activeNotifications.none { it.id == 10 } }
+    }
+
+    @Test fun projectionDoesNotDuplicateOrFreezeTheCallControls() {
+        val state = CallNotificationState(CallSession.capture(), "call", "active", MicrophoneState.Muted, true, false)
+        val muted = callNotification(context, state)
+        val live = callNotification(context, state.copy(microphone = MicrophoneState.Live))
+        assertTrue(muted.actions.any { it.title.toString() == "Unmute" })
+        assertTrue(live.actions.any { it.title.toString() == "Mute" })
+        assertFalse(live.actions.any { it.title.toString() == "Unmute" })
+        val projection = projectionNotification(context)
+        assertTrue(projection.actions.isNullOrEmpty())
+        assertFalse(projection.extras.getCharSequence(Notification.EXTRA_TEXT).toString().contains("microphone", true))
+    }
+
+    @Test fun notificationAnswerRequiresAFreshRingAndCannotReplayAfterRecreation() {
+        remote = call().put("caller", "friend").put("callee", "actor")
+        val session = Api.sessionSnapshot()
+        val answer = Intent("ANSWER").setClassName(context, "${context.packageName}.IncomingCallAction")
+            .putExtra("actor", "actor").putExtra("login_generation", session.loginGeneration)
+            .putExtra("call_id", remote!!.text("id"))
+        scenario = ActivityScenario.launch(answer)
+        compose.waitUntil(8_000) { starts.get() == 1 }
+        scenario!!.recreate()
+        compose.waitForIdle()
+        assertEquals(1, requests.count { it == "call_accept" })
+    }
+
+    @Test fun expiredNotificationCannotAnswerOrReopenACall() {
+        remote = call().put("caller", "friend").put("callee", "actor").put("created_at", Instant.now().minusSeconds(90).toString())
+        val answer = Intent("ANSWER").setClassName(context, "${context.packageName}.IncomingCallAction")
+            .putExtra("actor", "actor").putExtra("login_generation", Api.sessionSnapshot().loginGeneration)
+            .putExtra("call_id", remote!!.text("id"))
+        scenario = ActivityScenario.launch(answer)
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Bob").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Accept").assertDoesNotExist()
+        assertFalse("call_accept" in requests)
+        assertEquals(0, starts.get())
     }
 
     @Test fun backgroundNotificationSettingsAreReachable() {

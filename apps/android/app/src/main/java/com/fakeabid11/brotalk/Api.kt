@@ -52,7 +52,7 @@ object Api {
     val sessionRevision: Long get() = credentials.revision
     internal fun sessionSnapshot(): ApiSession = credentials
     val me: String get() = session?.optJSONObject("user")?.text("id") ?: ""
-    fun init(context: Context) {
+    @Synchronized fun init(context: Context) {
         if (::preferences.isInitialized) return
         appContext = context.applicationContext
         val key = MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build()
@@ -68,7 +68,11 @@ object Api {
         val saved = preferences.edit().putString("session", value?.toString()).putLong("revision", versions.revision).putLong("login_generation", versions.loginGeneration)
         // Make account invalidation durable before a notification can reference it.
         if (changed) saved.commit() else saved.apply()
-        if (changed) CallRuntime.sessionChanged()
+        if (changed) {
+            CallRuntime.sessionChanged()
+            CallAlerts.clear()
+            clearMessageAlerts(appContext)
+        }
     }
     @Synchronized private fun saveIfCurrent(value: JSONObject?, revision: Long) {
         if (sessionRevision != revision) throw CancellationException("Session changed")
@@ -128,7 +132,10 @@ object Api {
         val result = authOverride?.let { check(BuildConfig.DEBUG); it(action, username, password, code) }
             ?: raw(action, obj("username" to username, "password" to password, "code" to code)) as JSONObject
         if (revision != sessionRevision) throw CancellationException("Session changed")
-        result.optJSONObject("session")?.let { save(it, newLogin = true) }
+        result.optJSONObject("session")?.let {
+            save(it, newLogin = true)
+            PushRegistration.schedule(appContext)
+        }
     }
     suspend fun logout() {
         val old = sessionSnapshot()

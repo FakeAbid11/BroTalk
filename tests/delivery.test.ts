@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { delivery, pushFailures, roomFailure } from "../supabase/functions/api/delivery.ts";
+import { delivery, pushFailures, roomFailure, resolvesRing } from "../supabase/functions/api/delivery.ts";
+
+test("resolved calls clear incoming alerts on other devices without replaying a ring", () => {
+  const call = { id: "id", callee: "friend", status: "active" };
+  assert.equal(resolvesRing("call_accept", call), true);
+  assert.equal(resolvesRing("call_decline", { ...call, status: "declined" }), true);
+  assert.equal(resolvesRing("call_end", { ...call, status: "missed" }), true);
+  assert.equal(resolvesRing("call_heartbeat", call), false);
+  assert.equal(resolvesRing("call_end", {}), false);
+  assert.equal(resolvesRing("call_start", { ...call, status: "ringing" }), false);
+});
 
 test("a retried message returns the same row and schedules one notification", () => {
   const message = { id: "message-id", body: "test" };

@@ -3,7 +3,7 @@ import { createClient } from "npm:@supabase/supabase-js@2.89.0";
 import { AccessToken, RoomServiceClient } from "npm:livekit-server-sdk@2.15.0";
 import { SignJWT, importPKCS8, decodeJwt } from "npm:jose@6.1.3";
 import { internalEmail, password, username } from "./validation.ts";
-import { delivery, pushFailures, roomFailure } from "./delivery.ts";
+import { delivery, pushFailures, roomFailure, resolvesRing } from "./delivery.ts";
 
 declare const EdgeRuntime: {
   waitUntil<T>(promise: Promise<T>): Promise<T>;
@@ -339,18 +339,20 @@ Deno.serve(async (req) => {
         { headers },
       );
     }
-    if (notify) {
+    const resolved = resolvesRing(action, result);
+    if (notify || resolved) {
       const recipient = action === "send" ? body.peer : result.callee;
       const job = push(
         recipient,
-        action === "send" ? "New message" : "Incoming call",
+        action === "send" ? "New message" : resolved ? "Call updated" : "Incoming call",
         action === "send"
           ? "Open BroTalk to read your message."
-          : "A friend is calling you.",
+          : resolved ? "" : "A friend is calling you.",
         {
           type: action === "send" ? "message" : "call",
           recipient,
-          peer: user.id,
+          peer: action === "send" ? user.id : result.caller,
+          ...(resolved ? { resolved: "true" } : {}),
           id: result.id,
         },
       );

@@ -48,6 +48,6 @@ fn main() {
       })
       .on_window_event(background::on_window_event)
       .invoke_handler(tauri::generate_handler![save_session,load_session,updates::stage_update,updates::install_update,
-          background::set_background_mode, background::finish_quit])
+          background::set_background_mode, background::finish_quit, background::restore_window])
       .run(tauri::generate_context!()).expect("Could not start BroTalk");
 }
