@@ -158,7 +158,7 @@ function Modal({
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const opener = useRef(document.activeElement);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const previous = opener.current;
     const element = dialog.current;
     element?.showModal();
@@ -1043,7 +1043,7 @@ export default function App() {
     starting = useRef<{ id: string; response: Promise<Call> } | null>(null), closing = useRef(false),
     pendingCallRef = useRef<Call | null>(null),
     ownedCalls = useRef(new OwnedCalls()), recoveredSession = useRef<number | undefined>(undefined),
-    acceptingCalls = useRef(new Map<string, Promise<Call>>()),
+    acceptingCalls = useRef(new Map<string, { id: string; response: Promise<Call> }>()),
     conversations = useRef(new Conversations()), selectionRevision = useRef(0), dialogRevision = useRef(0),
     lookupRevision = useRef(0), followBottom = useRef(true), loadingHistory = useRef(false),
     catchUp = useRef<() => void>(() => {}), readVisible = useRef<() => void>(() => {}),
@@ -1061,9 +1061,9 @@ export default function App() {
     const id = actor && ownedCalls.current.current(actor);
     const pending = starting.current;
     closing.current = true;
-    const accepting = [...acceptingCalls.current.entries()];
+    const accepting = [...acceptingCalls.current.values()];
     if (id) endedCalls.current.add(id);
-    for (const [key] of accepting) endedCalls.current.add(key.split(":")[1]);
+    for (const answer of accepting) endedCalls.current.add(answer.id);
     // Stop capture synchronously, before waiting for any network response.
     flushSync(() => setQuitting(true));
     if (actor && id) {
@@ -1076,10 +1076,24 @@ export default function App() {
       } else await cleanupCall(actor, id);
     }
     // A pending answer only owns the call when the server confirms it.
-    await Promise.allSettled(accepting.map(([, response]) => response));
+    await Promise.allSettled(accepting.map(answer => answer.response));
   }, []);
   const background = useBackground(signedIn,
     !!call && (call.status === "active" || call.caller === me?.id), quit);
+  useEffect(() => {
+    if (!call || call.status !== "ringing" || call.callee !== me?.id) return;
+    const id = call.id;
+    // A failed refresh must not leave an expired incoming call covering a
+    // dialog. Only dismiss the local invitation; an answer may be in flight.
+    const timer = setTimeout(() => {
+      const snapshot = snapshotRef.current;
+      if (!snapshot?.calls.some(item => item.id === id && item.status === "ringing")) return;
+      const next = { ...snapshot, calls: snapshot.calls.filter(item => item.id !== id) };
+      snapshotRef.current = next;
+      setSnapshot(next);
+    }, Math.max(0, Math.min(45_000, Date.parse(call.created_at) + 45_000 - Date.now())));
+    return () => clearTimeout(timer);
+  }, [call?.id, call?.status, call?.callee, call?.created_at, me?.id]);
   function setModal(value: string) {
     dialogRevision.current++;
     lookupRevision.current++;
@@ -1159,17 +1173,15 @@ export default function App() {
         pendingCallRef.current = null;
         setPendingCall(null);
       }
-      data.calls = data.calls.filter((item) => !endedCalls.current.has(item.id));
+      data.calls = data.calls.filter((item) => !endedCalls.current.has(item.id) &&
+        (item.callee !== data.me.id || item.status !== "ringing" || Date.parse(item.created_at) + 45_000 > Date.now()));
       snapshotRef.current = data;
       setSnapshot(data);
       setConnection("Connected");
       for (const peer of messageAlerts.current.update(previous, data)) messageAlert(peer, owner);
       const c = activeCall(data.calls.filter((item) => ownedCalls.current.visible(data.me.id, item)));
       if (c) setCallEnded("");
-      if (c?.callee === data.me.id && c.status === "ringing" && !lastCalls.current.has(c.id)) {
-        lastCalls.current.add(c.id);
-        void notify("Incoming call", `${data.people.find((p) => p.id === c.caller)?.username || "A friend"} is calling.`, owner, { call: c.id });
-      }
+      if (c?.callee === data.me.id && c.status === "ringing") alertIncoming(data, c, owner);
     } catch (e) {
       if (isSessionCurrent(owner)) { setConnection("Reconnecting"); setError((e as Error).message); }
     } finally {
@@ -1184,6 +1196,12 @@ export default function App() {
   }
   function messageAlert(peer: string, owner: number) {
     void notify("New message", "A friend sent you a message.", owner, { peer });
+  }
+  function alertIncoming(data: Snapshot, call: Call, owner: number) {
+    if (!isTauri() || lastCalls.current.has(call.id) ||
+        (document.hasFocus() && !document.hidden && !modalRef.current)) return;
+    lastCalls.current.add(call.id);
+    void notify("Incoming call", `${data.people.find(p => p.id === call.caller)?.username || "A friend"} is calling.`, owner, { call: call.id });
   }
   async function notify(title: string, body: string, owner: number, target: { peer?: string; call?: string }) {
     const viewingChat = () => document.hasFocus() && document.visibilityState === "visible" &&
@@ -1262,6 +1280,12 @@ export default function App() {
         if (subscribed) void refresh();
       });
     const focus = () => { void refresh(); catchUp.current(); readVisible.current(); };
+    const blur = () => {
+      const data = snapshotRef.current;
+      const ringing = data?.calls.find(c => c.callee === data.me.id && c.status === "ringing");
+      if (data && ringing && isSessionCurrent(owner)) alertIncoming(data, ringing, owner);
+    };
+    window.addEventListener("blur", blur);
     window.addEventListener("focus", focus);
     window.addEventListener("online", focus);
     document.addEventListener("visibilitychange", focus);
@@ -1270,6 +1294,7 @@ export default function App() {
       clearTimeout(timer); clearTimeout(scheduled); clearInterval(presence);
       if (channel) void supabase?.removeChannel(channel);
       window.removeEventListener("focus", focus); window.removeEventListener("online", focus);
+      window.removeEventListener("blur", blur);
       document.removeEventListener("visibilitychange", focus);
     };
   }, [signedIn]);
@@ -1396,7 +1421,7 @@ export default function App() {
         confirmed = true;
         ownedCalls.current.claim(user, id);
       }, () => endedCalls.current.has(call.id), (user, id) => cleanupCall(user, id, "call_end", request));
-      acceptingCalls.current.set(key, response);
+      acceptingCalls.current.set(key, { id: call.id, response });
       const saved = await response;
       if (!isSessionCurrent(owner)) return;
       if (endedCalls.current.has(call.id)) return;

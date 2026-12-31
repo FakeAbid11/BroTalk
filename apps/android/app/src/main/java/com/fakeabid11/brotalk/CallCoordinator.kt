@@ -243,7 +243,9 @@ internal object CallRuntime {
         if (owned != null && owned.ownedId == id) owned.end(id)
         else {
             CallAlerts.actionSucceeded(id)
-            cleanup(cleanupScope, session, id, { action, body -> Api.callAt(session.revision, action, body) }) {}
+            // A ringing call shown here may have been answered on a different
+            // device since the last snapshot. Decline never ends an active call.
+            cleanup(cleanupScope, session, id, { _, body -> Api.callAt(session.revision, "call_decline", body) }) {}
         }
     }
 

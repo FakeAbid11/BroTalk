@@ -2,6 +2,7 @@ package com.fakeabid11.brotalk
 
 import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
@@ -46,6 +47,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.*
@@ -70,10 +72,16 @@ class MainActivity : ComponentActivity() {
             value.hasExtra("call_id") && !incoming, session.value?.optJSONObject("user")?.text("id").orEmpty(), session.versions,
         )
         incomingAction = if (incoming && valid) value.action else null
-        if (incoming) value.action = null // never replay Answer after recreation
         deepPeer=if(valid)value.getStringExtra("peer") else null;deepCall=if(valid)value.getStringExtra("call_id") else null
     }
-    override fun onCreate(savedInstanceState: Bundle?) { super.onCreate(savedInstanceState);readLink(intent);setContent { BroTalkTheme { Surface(Modifier.fillMaxSize()) { BroTalk(this) } } } }
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // A restored task can retain its original notification intent. Consume
+        // actions on fresh launches and onNewIntent only, without mutating it.
+        val restored = savedInstanceState != null || (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
+        if (!restored || intent.component?.className != "$packageName.IncomingCallAction") readLink(intent)
+        setContent { BroTalkTheme { Surface(Modifier.fillMaxSize()) { BroTalk(this) } } }
+    }
     override fun onStart() { super.onStart(); CallAlerts.setForeground(true) }
     override fun onStop() { CallAlerts.setForeground(false); super.onStop() }
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent);setIntent(intent);readLink(intent);CallAlerts.hint() }
@@ -276,7 +284,9 @@ private fun AuthScreen(onLogin: () -> Unit, onError: (String) -> Unit) {
     LaunchedEffect(CallRuntime.error){CallRuntime.error.takeIf {it.isNotEmpty()}?.let {error=it;CallRuntime.error=""}}
     LaunchedEffect(signedIn,authRevision){
         if(!signedIn)return@LaunchedEffect
-        if(Build.VERSION.SDK_INT>=33)permissions.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
+        if (Build.VERSION.SDK_INT >= 33 && activity.incomingAction == null &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+            permissions.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
         CallRuntime.reconcileInterrupted(context)
         val session=Api.sessionSnapshot()
         val revision=session.revision

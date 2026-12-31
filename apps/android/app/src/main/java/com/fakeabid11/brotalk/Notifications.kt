@@ -30,7 +30,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.withTimeout
 
 class BroTalkApplication : Application() {
     internal val audioPreferences by lazy { AudioPreferences(this) }
@@ -192,7 +192,7 @@ class PushService : FirebaseMessagingService() {
         val credentials = session.value ?: return
         val data = message.data
         val actor = credentials.optJSONObject("user")?.text("id") ?: return
-        if (data["recipient"]?.let { it != actor } == true) return
+        if (data["recipient"] != actor) return
         val id = data["id"]?.takeIf { it.isNotBlank() } ?: return
         if (data["type"] !in listOf("message", "call")) return
         val isCall = data["type"] == "call"
@@ -206,7 +206,7 @@ class PushService : FirebaseMessagingService() {
             runCatching {
                 runBlocking {
                     val state = boundedRetry(2, 8_000, longArrayOf(400)) {
-                        kotlinx.coroutines.withTimeout(3_700) { Api.callAt(sessionRevision, "snapshot") as org.json.JSONObject }
+                        withTimeout(3_700) { Api.callAt(sessionRevision, "snapshot") as org.json.JSONObject }
                     }
                     val call = state.getJSONArray("calls").objects().find { it.text("id") == id && it.text("callee") == actor }
                     withContext(Dispatchers.Main.immediate) { CallAlerts.receivePush(call, id, actor, sessionRevision) }

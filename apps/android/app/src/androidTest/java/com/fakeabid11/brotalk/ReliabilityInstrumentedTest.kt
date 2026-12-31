@@ -449,6 +449,27 @@ class ReliabilityInstrumentedTest {
         assertEquals(0, starts.get())
     }
 
+    @Test fun notificationDeclineDoesNotTerminateAnAnswerOnAnotherDevice() {
+        val ringing = call().put("caller", "friend").put("callee", "actor")
+        remote = ringing
+        handler = { action, _ -> when (action) {
+            "snapshot" -> snapshot()
+            "call_decline" -> {
+                remote = JSONObject(ringing.toString()).put("status", "active")
+                throw IllegalStateException("Call already accepted")
+            }
+            else -> JSONObject()
+        } }
+        val decline = Intent("DECLINE").setClassName(context, "${context.packageName}.IncomingCallAction")
+            .putExtra("actor", "actor").putExtra("login_generation", Api.sessionSnapshot().loginGeneration)
+            .putExtra("call_id", ringing.text("id"))
+        scenario = ActivityScenario.launch(decline)
+        compose.waitUntil(9_000) { ringing.text("id") in CallRuntime.dismissed }
+        assertEquals(1, requests.count { it == "call_decline" })
+        assertFalse("call_end" in requests)
+        assertEquals(0, starts.get())
+    }
+
     @Test fun backgroundNotificationSettingsAreReachable() {
         launch()
         compose.onNodeWithContentDescription("Settings").performClick()
